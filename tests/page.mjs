@@ -147,8 +147,10 @@ await Promise.all([
     await t.until(() => document.querySelectorAll('.row').length > 5 && !document.querySelector('.banner'));
     await t.ready();
     // The next time, the page knows the folder and finds everything at once.
+    // Loading can be too short to notice, so look for the panel being replaced.
+    await t.page.evaluate(() => { document.querySelector('.rail').dataset.old = ''; });
     await t.click('Open file');
-    await t.until(() => !document.querySelector('.app.ready'));
+    await t.until(() => document.querySelector('.rail:not([data-old])'));
     await t.ready();
     assert.deepEqual(await t.text('.banner'), []);
     await t.page.reload();
