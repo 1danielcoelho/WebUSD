@@ -54,6 +54,11 @@ function isolate(texture: THREE.Texture, channel: number, scale: number, bias: n
   return out;
 }
 
+function release(m: THREE.Material) {
+  for (const v of Object.values(m)) if (v instanceof THREE.Texture) v.dispose();
+  m.dispose();
+}
+
 export class Materials {
   /** Texture files that could not be read. */
   readonly missing = new Set<string>();
@@ -63,6 +68,7 @@ export class Materials {
   private infos = new Map<string, Promise<MaterialInfo>>();
   private images = new Map<string, Promise<THREE.Texture | null>>();
   private built = new Map<string, THREE.Material>();
+  private pending = new Set<Promise<void>>();
   private gone = false;
 
   constructor(private time: number, private changed: () => void, private anisotropy: number) {}
@@ -98,7 +104,8 @@ export class Materials {
       });
       if (path) {
         m.color.setRGB(0.18, 0.18, 0.18);
-        void this.apply(m, path, uvNames);
+        const job: Promise<void> = this.apply(m, path, uvNames).finally(() => this.pending.delete(job));
+        this.pending.add(job);
       } else {
         if (hasColors) m.vertexColors = true;
         else m.color.setRGB(...(item.color ?? [0.5, 0.5, 0.5] as Vec3));
@@ -111,6 +118,29 @@ export class Materials {
       this.built.set(key, m);
     }
     return material;
+  }
+
+  /** Waits until everything asked for so far looks right, but not forever. */
+  async ready(limit = 5000) {
+    await Promise.race([Promise.allSettled([...this.pending]),
+      new Promise((done) => setTimeout(done, limit))]);
+  }
+
+  /**
+   * Forgets some materials, so that `get` reads them again. The old ones stay
+   * usable until the returned function is called.
+   */
+  forget(which: (path: string) => boolean): () => void {
+    const old: THREE.Material[] = [];
+    for (const [key, material] of this.built) {
+      const path = key.slice(0, key.indexOf('|'));
+      if (!path || !which(path)) continue;
+      this.built.delete(key);
+      old.push(material);
+    }
+    for (const path of this.infos.keys()) if (which(path)) this.infos.delete(path);
+    for (const path of this.unsupported) if (which(path)) this.unsupported.delete(path);
+    return () => old.forEach(release);
   }
 
   private async apply(m: THREE.MeshPhysicalMaterial, path: string, uvNames: string[]) {
@@ -219,10 +249,7 @@ export class Materials {
 
   dispose() {
     this.gone = true;
-    for (const m of this.built.values()) {
-      for (const v of Object.values(m)) if (v instanceof THREE.Texture) v.dispose();
-      m.dispose();
-    }
+    this.built.forEach(release);
     for (const image of this.images.values()) void image.then((t) => t?.dispose());
   }
 }

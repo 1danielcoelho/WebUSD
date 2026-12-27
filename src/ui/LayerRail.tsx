@@ -2,7 +2,7 @@
 // result; every other one shows a single layer on its own.
 import { computed, useSignal } from '@preact/signals';
 import {
-  focusLayer, layer, layerColors, layerNames, layers, missing, setMuted, shortPath, target,
+  focusLayer, layer, layerColors, layerNames, layers, missing, nextLayer, selectRow, setMuted, shortPath, target,
 } from '../app';
 import type { LayerNode } from '../core/types';
 import { Icon } from './icons';
@@ -33,18 +33,24 @@ const referenced = computed((): LayerNode[] => {
   return roots;
 });
 
-function LayerTab({ node, depth, fixed, folded = false }: {
-  node: LayerNode; depth: number; fixed?: boolean; folded?: boolean;
+/** Goes to a layer. On the one already shown, goes from its prims to itself. */
+const show = (id: string | null) =>
+  void (layer.value === id && nextLayer.value === id ? selectRow(null) : focusLayer(id));
+
+function LayerTab({ node, depth, isRoot, folded = false }: {
+  node: LayerNode; depth: number; isRoot?: boolean; folded?: boolean;
 }) {
   const closed = useSignal(folded);
-  const active = layer.value === node.id;
+  const active = nextLayer.value === node.id;
   const shifted = (node.offset ?? 0) !== 0 || (node.scale ?? 1) !== 1;
   return (
     <>
       <div class={`tab ${active ? 'active' : ''} ${node.muted ? 'muted' : ''} ${node.missing ? 'gone' : ''}`}
         style={{ '--depth': depth, '--layer': layerColors.value.get(node.id) }}>
         <button class="tab-main" disabled={node.missing || node.muted}
-          title={shortPath(node.id)} onClick={() => void focusLayer(active ? null : node.id)}>
+          title={`${node.anonymous ? 'Only what this session changed, in memory' : shortPath(node.id)}\n` +
+            `Shows only what this layer itself authors${node.children.length ? ', without its sublayers' : ''}`}
+          onClick={() => show(node.id)}>
           <span class="chip" />
           <span class="tab-name">{layerNames.value.get(node.id) ?? node.name}</span>
           {shifted && <span class="tag" title={`Time offset ${node.offset}, scale ${node.scale}`}>time</span>}
@@ -54,10 +60,11 @@ function LayerTab({ node, depth, fixed, folded = false }: {
           <button class={`fold ${closed.value ? '' : 'open'}`}
             aria-label={closed.value ? 'Show sublayers' : 'Hide sublayers'}
             onClick={() => { closed.value = !closed.value; }}><Icon name="chevron" /></button>}
-        {!fixed && !node.missing &&
-          <button class="mute" aria-pressed={!!node.muted}
-            title={node.muted ? 'Unmute this layer' : 'Mute this layer (does not change the file)'}
-            onClick={() => void setMuted(node.id, !node.muted)}>
+        {!node.missing &&
+          <button class="mute" aria-pressed={!!node.muted} aria-disabled={isRoot}
+            title={isRoot ? 'USD cannot mute the root layer of a stage. Its sublayers can be muted one by one.'
+              : node.muted ? 'Unmute this layer' : 'Mute this layer (does not change the file)'}
+            onClick={() => { if (!isRoot) void setMuted(node.id, !node.muted); }}>
             <Icon name={node.muted ? 'hidden' : 'eye'} />
           </button>}
       </div>
@@ -77,17 +84,20 @@ export function LayerRail() {
   // Muted layers drop out of the stage, so list them to be able to bring them back.
   const muted = all.mutedIds.filter((id) => !shown.has(id) && !all.others.some((l) => l.id === id));
   return (
-    <nav class="rail" aria-label="Layers">
-      <button class={`tab composed ${layer.value === null ? 'active' : ''}`}
-        onClick={() => void focusLayer(null)}>
+    <nav class="rail" aria-label="Layers" onClick={(e) => {
+      // Only the space below the list. The gaps in it are too easy to hit.
+      const { currentTarget: nav, target } = e;
+      if (target === nav && e.clientY > nav.lastElementChild!.getBoundingClientRect().bottom) show(null);
+    }}>
+      <button class={`tab composed ${nextLayer.value === null ? 'active' : ''}`} onClick={() => show(null)}>
         <Icon name="stack" />
         <span class="tab-name">Composed scene</span>
       </button>
 
       <h2 title="Opinions in a layer win over those in the layers below it">
-        Layer stack <small>strongest first</small></h2>
-      <LayerTab node={session} depth={0} fixed />
-      <LayerTab key={root.id} node={root} depth={0} fixed />
+        Layer stack <small>strongest on top</small></h2>
+      <LayerTab key={session.id} node={session} depth={0} />
+      <LayerTab key={root.id} node={root} depth={0} isRoot />
 
       {referenced.value.length + muted.length > 0 && <h2>Referenced layers</h2>}
       {referenced.value.map((n) => <LayerTab key={n.id} node={n} depth={0}

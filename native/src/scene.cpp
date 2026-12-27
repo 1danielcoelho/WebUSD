@@ -57,6 +57,8 @@ std::vector<Item> gItems;
 UsdGeomXformCache gXforms;
 UsdSkelCache gSkels;
 std::map<SdfPath, std::shared_ptr<SkinBinding>> gSkins;
+/// Prims outside of a skinned mesh that its shape depends on.
+std::map<SdfPath, std::vector<std::string>> gSkinSources;
 std::vector<std::pair<std::string, std::string>> gUnsupported;  // path, type
 
 template <class T>
@@ -254,6 +256,11 @@ void writeItem(Json& j, const UsdPrim& prim, const char* kind, const Parent& ctx
         // Copies made by scene graph instancing share one set of buffers.
         const bool shared = prim.IsInstanceProxy() && !item.skin;
         j.kv("geom", (shared ? prim.GetPrimInPrototype() : prim).GetPath().GetString());
+        if (item.skin) {
+            j.key("deps").beginArr();
+            for (const auto& p : gSkinSources[prim.GetPath()]) j.val(p);
+            j.endArr();
+        }
         writeMaterials(j, prim);
         UsdGeomGprim g(prim);
         j.kv("doubleSided", get(g.GetDoubleSidedAttr(), time, false));
@@ -288,8 +295,15 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
             gSkels.ComputeSkelBindings(root, &bindings, kDrawn)) {
             for (const auto& b : bindings) {
                 const UsdSkelSkeletonQuery skel = gSkels.GetSkelQuery(b.GetSkeleton());
-                for (const auto& q : b.GetSkinningTargets())
-                    if (skel && q) gSkins[q.GetPrim().GetPath()] = bindSkin(skel, q);
+                if (!skel) continue;
+                std::vector<std::string> sources = {skel.GetPrim().GetPath().GetString()};
+                if (const auto& anim = skel.GetAnimQuery())
+                    sources.push_back(anim.GetPrim().GetPath().GetString());
+                for (const auto& q : b.GetSkinningTargets()) {
+                    if (!q) continue;
+                    gSkins[q.GetPrim().GetPath()] = bindSkin(skel, q);
+                    gSkinSources[q.GetPrim().GetPath()] = sources;
+                }
             }
         }
     }
@@ -330,6 +344,7 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
 void clearScene() {
     gItems.clear();
     gSkins.clear();
+    gSkinSources.clear();
     gUnsupported.clear();
     gXforms.Clear();
     gSkels.Clear();

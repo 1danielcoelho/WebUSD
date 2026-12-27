@@ -33,6 +33,7 @@
 #include "pxr/usd/usdGeom/metrics.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -93,6 +94,14 @@ struct PreviewVisitor {
         if (v.IsHolding<bool>()) return v.UncheckedGet<bool>() ? "true" : "false";
         if (v.IsHolding<SdfVariability>())
             return v.UncheckedGet<SdfVariability>() == SdfVariabilityUniform ? "uniform" : "varying";
+        if (v.IsHolding<std::vector<std::string>>())
+            return "[" + TfStringJoin(v.UncheckedGet<std::vector<std::string>>(), ", ") + "]";
+        if (v.IsHolding<SdfLayerOffsetVector>()) {
+            std::vector<std::string> all;
+            for (const auto& o : v.UncheckedGet<SdfLayerOffsetVector>())
+                all.push_back(TfStringify(o.GetOffset()) + " × " + TfStringify(o.GetScale()));
+            return "[" + TfStringJoin(all, ", ") + "]";
+        }
         return TfStringify(v);
     }
     template <class T> std::string operator()(const T& x) const {
@@ -332,43 +341,118 @@ std::string stageInfo() {
 
 static const auto kAll = UsdTraverseInstanceProxies(UsdPrimAllPrimsPredicate);
 
-static void writePrimRow(Json& j, const UsdPrim& p) {
-    j.beginObj();
-    j.kv("path", p.GetPath().GetString()).kv("name", p.GetName());
-    j.kv("type", p.GetTypeName());
-    j.kv("spec", TfEnum::GetDisplayName(p.GetSpecifier()));
-    if (!p.IsActive()) j.kv("inactive", true);
-    if (!p.IsLoaded() && p.IsActive()) j.kv("unloaded", true);
-    if (p.IsInstance()) j.kv("instance", true);
-    if (p.HasAuthoredReferences()) j.kv("reference", true);
-    if (p.HasAuthoredPayloads()) j.kv("payload", true);
-    if (p.HasVariantSets()) j.kv("variants", true);
-    j.kv("kids", !p.GetFilteredChildren(kAll).empty());
-    j.endObj();
+/// One line of the hierarchy, holding all the text that the page shows on it.
+struct Row {
+    std::string path, name, type, spec;
+    std::string label;               // the type, or what the prim is instead
+    std::vector<std::string> tags;   // short marks for composition arcs
+    bool inactive = false, variant = false, kids = false;
+
+    /// Whether each of the lower-case words appears somewhere on the line.
+    bool matches(const std::vector<std::string>& words) const {
+        return std::all_of(words.begin(), words.end(), [&](const std::string& w) {
+            auto has = [&](const std::string& s) { return TfStringContains(TfStringToLower(s), w); };
+            return has(name) || has(label) || std::any_of(tags.begin(), tags.end(), has);
+        });
+    }
+    void write(Json& j) const {
+        j.beginObj().kv("path", path).kv("name", name).kv("type", type).kv("spec", spec);
+        j.kv("label", label).key("tags").beginArr();
+        for (const auto& t : tags) j.val(t);
+        j.endArr();
+        if (inactive) j.kv("inactive", true);
+        if (variant) j.kv("variant", true);
+        j.kv("kids", kids).endObj();
+    }
+};
+
+static Row rowOf(const UsdPrim& p) {
+    Row r;
+    r.path = p.GetPath().GetString();
+    r.name = p.GetName();
+    r.type = p.GetTypeName();
+    r.spec = TfEnum::GetDisplayName(p.GetSpecifier());
+    r.label = r.type.empty() ? TfStringToLower(r.spec) : r.type;
+    if (p.HasAuthoredReferences()) r.tags.push_back("ref");
+    if (p.HasAuthoredPayloads()) r.tags.push_back("pay");
+    if (p.IsInstance()) r.tags.push_back("inst");
+    r.inactive = !p.IsActive();
+    r.kids = !p.GetFilteredChildren(kAll).empty();
+    return r;
+}
+
+static Row rowOf(const SdfPrimSpecHandle& s, const std::string& name) {
+    Row r;
+    r.path = s->GetPath().GetString();
+    r.name = name;
+    r.type = s->GetTypeName();
+    r.spec = TfEnum::GetDisplayName(s->GetSpecifier());
+    r.variant = s->GetPath().IsPrimVariantSelectionPath();
+    r.label = !r.type.empty() ? r.type : r.variant ? "variant" : TfStringToLower(r.spec);
+    if (s->HasReferences()) r.tags.push_back("ref");
+    if (s->HasPayloads()) r.tags.push_back("pay");
+    r.inactive = s->HasActive() && !s->GetActive();
+    r.kids = !s->GetNameChildren().empty() || !s->GetVariantSets().empty();
+    return r;
+}
+
+/// Calls `f` with the row and spec of everything directly below a prim spec.
+template <class F> static void eachSpecChild(const SdfPrimSpecHandle& p, F f) {
+    for (const auto& c : p->GetNameChildren()) f(rowOf(c, c->GetName()), c);
+    for (const auto& entry : p->GetVariantSets()) {
+        const SdfVariantSetSpecHandle set = entry.second;
+        for (const auto& v : set->GetVariants()) {
+            const SdfPrimSpecHandle s = v->GetPrimSpec();
+            f(rowOf(s, set->GetName() + " = " + v->GetName()), s);
+        }
+    }
 }
 
 std::string primChildren(const std::string& path) {
     Json j;
     j.beginArr();
     if (UsdPrim p = gStage->GetPrimAtPath(SdfPath(path)))
-        for (const UsdPrim& c : p.GetFilteredChildren(kAll)) writePrimRow(j, c);
+        for (const UsdPrim& c : p.GetFilteredChildren(kAll)) rowOf(c).write(j);
     j.endArr();
     return j.out;
 }
 
-std::string findPrims(const std::string& query, int limit) {
-    const std::string q = TfStringToLower(query);
+std::string specChildren(const std::string& id, const std::string& path) {
     Json j;
     j.beginArr();
-    int n = 0;
-    for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), kAll)) {
-        if (p.IsPseudoRoot()) continue;
-        if (!TfStringContains(TfStringToLower(p.GetName()), q) &&
-            !TfStringContains(TfStringToLower(p.GetTypeName()), q)) continue;
-        writePrimRow(j, p);
-        if (++n >= limit) break;
-    }
+    SdfLayerHandle layer = SdfLayer::Find(id);
+    if (SdfPrimSpecHandle p = layer ? layer->GetPrimAtPath(SdfPath(path)) : SdfPrimSpecHandle())
+        eachSpecChild(p, [&](const Row& r, const SdfPrimSpecHandle&) { r.write(j); });
     j.endArr();
+    return j.out;
+}
+
+/// Paths of the rows whose text holds every word of the query, from top to
+/// bottom. Looks in one layer, or in the composed stage if `id` is empty.
+std::string findRows(const std::string& id, const std::string& query, int limit) {
+    const auto words = TfStringTokenize(TfStringToLower(query));
+    int n = 0;
+    Json j;
+    j.beginObj().key("paths").beginArr();
+    // Returns false once there are enough.
+    auto look = [&](const Row& r) {
+        if (!r.matches(words)) return true;
+        if (++n > limit) return false;
+        j.val(r.path);
+        return true;
+    };
+    if (id.empty()) {
+        for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), kAll))
+            if (!p.IsPseudoRoot() && !look(rowOf(p))) break;
+    } else if (SdfLayerHandle layer = SdfLayer::Find(id)) {
+        std::function<void(const SdfPrimSpecHandle&)> visit = [&](const SdfPrimSpecHandle& p) {
+            eachSpecChild(p, [&](const Row& r, const SdfPrimSpecHandle& s) {
+                if (n <= limit && look(r)) visit(s);
+            });
+        };
+        visit(layer->GetPseudoRoot());
+    }
+    j.endArr().kv("more", n > limit).endObj();
     return j.out;
 }
 
@@ -608,35 +692,6 @@ std::string propertyInfo(const std::string& primPath, const std::string& name, d
 
 // ---------------------------------------------------------------- single layer
 
-static void writeSpecRow(Json& j, const SdfPrimSpecHandle& s, const std::string& label) {
-    j.beginObj();
-    j.kv("path", s->GetPath().GetString()).kv("name", label);
-    j.kv("type", s->GetTypeName());
-    j.kv("spec", TfEnum::GetDisplayName(s->GetSpecifier()));
-    if (s->GetPath().IsPrimVariantSelectionPath()) j.kv("variant", true);
-    if (s->HasReferences()) j.kv("reference", true);
-    if (s->HasPayloads()) j.kv("payload", true);
-    if (s->HasActive() && !s->GetActive()) j.kv("inactive", true);
-    j.kv("kids", !s->GetNameChildren().empty() || !s->GetVariantSets().empty());
-    j.endObj();
-}
-
-std::string specChildren(const std::string& id, const std::string& path) {
-    Json j;
-    j.beginArr();
-    SdfLayerHandle layer = SdfLayer::Find(id);
-    if (SdfPrimSpecHandle p = layer ? layer->GetPrimAtPath(SdfPath(path)) : SdfPrimSpecHandle()) {
-        for (const auto& c : p->GetNameChildren()) writeSpecRow(j, c, c->GetName());
-        for (const auto& entry : p->GetVariantSets()) {
-            const SdfVariantSetSpecHandle set = entry.second;
-            for (const auto& v : set->GetVariants())
-                writeSpecRow(j, v->GetPrimSpec(), set->GetName() + " = " + v->GetName());
-        }
-    }
-    j.endArr();
-    return j.out;
-}
-
 /// Writes the fields authored on a spec, leaving out the structural ones.
 static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& path,
                         const std::set<TfToken>& skip) {
@@ -649,9 +704,16 @@ static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& pat
     j.beginArr();
     for (const TfToken& f : layer->ListFields(path)) {
         if (structural.count(f) || skip.count(f)) continue;
+        const VtValue v = layer->GetField(path, f);
+        // Every layer with sublayers has these; only real offsets are news.
+        if (v.IsHolding<SdfLayerOffsetVector>()) {
+            const auto& all = v.UncheckedGet<SdfLayerOffsetVector>();
+            if (std::all_of(all.begin(), all.end(), [](const auto& o) { return o.IsIdentity(); }))
+                continue;
+        }
         j.beginObj().kv("key", f);
         j.key("value");
-        writeValue(j, layer->GetField(path, f));
+        writeValue(j, v);
         j.endObj();
     }
     j.endArr();

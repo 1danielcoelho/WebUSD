@@ -41,14 +41,22 @@ export interface PrimRow {
   name: string;
   type: string;
   spec: string;
+  /** What the row says next to the name: the type, or "def", "over" and so on. */
+  label: string;
+  tags: ('ref' | 'pay' | 'inst')[];
   kids: boolean;
   inactive?: boolean;
-  unloaded?: boolean;
-  instance?: boolean;
-  reference?: boolean;
-  payload?: boolean;
-  variants?: boolean;
   variant?: boolean;
+}
+/** Prims, each with the rows directly below it. */
+export type Rows = [path: string, rows: PrimRow[]][];
+
+/** What a change to the stage affected. */
+export interface Changes {
+  /** Prims that changed along with everything below them. */
+  resynced: string[];
+  /** Prims of which only the properties or metadata changed. */
+  changed: string[];
 }
 
 export type MetaValue = string | { [key: string]: MetaValue };
@@ -147,6 +155,8 @@ export interface SceneItem {
   instancer?: string;
   /** Items with the same key share their buffers. */
   geom?: string;
+  /** Prims elsewhere that shape the geometry, such as its skeleton. */
+  deps?: string[];
   /** Material of the item itself, then one per face subset. */
   materials?: string[];
   doubleSided?: boolean;

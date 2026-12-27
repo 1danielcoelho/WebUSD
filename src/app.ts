@@ -1,9 +1,11 @@
 // What the app currently shows, and everything the user can make it do.
 import { batch, computed, signal } from '@preact/signals';
 import { usd } from './core/client';
+import { ancestors } from './core/paths';
 import type { Diagnostic, LayerNode, Layers, OpenResult, StageInfo } from './core/types';
 import * as intake from './files/intake';
 import type { Choice, Target } from './files/intake';
+import { Hierarchy } from './hierarchy';
 import { Viewport } from './viewport/viewport';
 
 export const phase = signal<'empty' | 'loading' | 'ready'>('empty');
@@ -26,10 +28,17 @@ export const revision = signal(0);
 
 /** The layer shown on its own, or null for the composed scene. */
 export const layer = signal<string | null>(null);
-/** Selected prim of the composed stage. */
+/** The layer the user went for last. Ahead of `layer` while that is prepared. */
+export const nextLayer = signal<string | null>(null);
+/** Selected prim of the composed stage. Without one, the layer itself is selected. */
 export const selected = signal<string | null>(null);
 /** Selected prim spec while a single layer is shown. */
 export const selectedSpec = signal<string | null>(null);
+export const hierarchy = signal<Hierarchy | null>(null);
+/** What is typed into the search field of the hierarchy. */
+export const search = signal('');
+/** How many changes are under way. */
+export const working = signal(0);
 
 export const time = signal(NaN);
 export const playing = signal(false);
@@ -101,6 +110,13 @@ async function run(action: () => Promise<void>) {
   }
 }
 
+let line: Promise<void> = Promise.resolve();
+/** Runs whatever replaces the scene, the layer or the hierarchy in sequence. */
+function inTurn(action: () => Promise<void>): Promise<void> {
+  working.value++;
+  return (line = line.then(() => run(action)).finally(() => { working.value--; }));
+}
+
 /** Runs one of the intake functions and opens what comes out of it. */
 export const open = (from: () => Promise<Target | Choice | null>) => run(async () => {
   const result = await from();
@@ -110,13 +126,13 @@ export const open = (from: () => Promise<Target | Choice | null>) => run(async (
     else notice.value = 'There are no USD files in there.';
     return;
   }
-  await load(result);
+  await inTurn(() => load(result));
 });
 
 export const choose = (path: string) => {
   const from = choice.value!;
   choice.value = null;
-  void run(() => load(intake.openChoice(from, path)));
+  void inTurn(() => load(intake.openChoice(from, path)));
 };
 
 /** Asks for the folder around the open file, to find what it refers to. */
@@ -126,8 +142,13 @@ export const giveFolder = () => run(async () => {
   const result = await intake.pickFolderFor(file);
   if (result === 'outside')
     notice.value = `That folder does not contain ${file.name}. Pick the one it is in, or one further up.`;
-  else if (result) await load(result);
+  else if (result) await inTurn(() => load(result));
 });
+
+/** Geometry of a scene that was just opened, still coming in. */
+let arriving: Promise<void> = Promise.resolve();
+/** Unfolded rows of each layer's hierarchy; the composed one is under null. */
+const unfolded = new Map<string | null, Set<string>>();
 
 async function load(next: Target) {
   batch(() => {
@@ -137,13 +158,16 @@ async function load(next: Target) {
     playing.value = false;
     stage.value = null;
     layers.value = null;
-    layer.value = selected.value = selectedSpec.value = camera.value = null;
+    layer.value = nextLayer.value = selected.value = selectedSpec.value = camera.value = null;
+    hierarchy.value = null;
+    search.value = '';
     target.value = next;
   });
+  unfolded.clear();
   viewport.clear();
   viewport.setGhosts(null);
+  viewport.select(null);
   const result = await usd.open(next.source, next.root);
-  if (target.value !== next) return; // another file was opened meanwhile
   if (!result.ok) {
     phase.value = 'empty';
     target.value = null;
@@ -153,41 +177,92 @@ async function load(next: Target) {
     return;
   }
   const info = await usd.stageInfo();
-  time.value = info.hasTime ? info.start : NaN;
-  await show(result, info, false);
-}
-
-/** Brings every panel and the viewport up to date with the stage. */
-async function show(result: OpenResult, info: StageInfo, keepView: boolean) {
-  const all = await usd.layers();
+  const at = info.hasTime ? info.start : NaN;
+  const [all, rows] = await Promise.all([usd.layers(), readRows(null, null)]);
   batch(() => {
+    time.value = at;
     stage.value = info;
     layers.value = all;
+    hierarchy.value = rows;
     missing.value = result.missing;
     diagnostics.value = result.diagnostics;
+    missingTextures.value = plainMaterials.value = [];
     phase.value = 'ready';
+    progress.value = 'Loading geometry';
     revision.value++;
   });
-  progress.value = 'Loading geometry';
-  const scene = await usd.scene(time.value);
-  unsupported.value = scene.unsupported;
-  missingTextures.value = [];
-  plainMaterials.value = [];
-  await viewport.load(scene, info, time.value, keepView);
-  batch(() => {
+  const scene = await usd.scene(at);
+  await usd.changes(); // only those from here on matter
+  // The panels already work while this goes on.
+  arriving = run(async () => {
+    unsupported.value = scene.unsupported;
+    await viewport.load(scene, info, at);
+    if (target.value !== next) return;
     progress.value = '';
+    readViewport();
+  });
+}
+
+function readViewport() {
+  batch(() => {
     cameras.value = viewport.cameras;
     purposes.value = viewport.getPurposes();
     hasLights.value = viewport.hasLights;
   });
-  if (camera.value) viewport.setCamera(camera.value);
-  await updateGhosts();
 }
 
-const change = (action: () => Promise<OpenResult>) => run(async () => {
+/** Whether a layer is still part of the scene and not muted. */
+function isUsed(all: Layers, id: string): boolean {
+  const has = (l: Omit<LayerNode, 'children'> & { children?: LayerNode[] }): boolean =>
+    (l.id === id && !l.muted && !l.missing) || !!l.children?.some(has);
+  return all.stack.some(has) || all.others.some(has);
+}
+
+/** True while the core is ahead of the viewport, whose items it renumbered. */
+let changing = false;
+
+/**
+ * Changes the composition. The old picture and panels stay until everything is
+ * ready for the new ones, and what did not change is never replaced.
+ */
+const change = (action: () => Promise<OpenResult>) => inTurn(async () => {
   playing.value = false;
-  const result = await action();
-  await show(result, await usd.stageInfo(), true);
+  await arriving;
+  changing = true;
+  const slow = setTimeout(() => { progress.value = 'Updating'; }, 300);
+  const at = time.value;
+  try {
+    const result = await action();
+    const [info, all, scene, changes, still] = await Promise.all([usd.stageInfo(), usd.layers(),
+      usd.scene(at), usd.changes(), selected.value ? usd.primInfo(selected.value, at) : null]);
+    const id = layer.value && isUsed(all, layer.value) ? layer.value : null;
+    const spec = id && selectedSpec.value;
+    const prim = still && selected.value;
+    const [rows, touched, showScene] = await Promise.all([readRows(id, id ? spec : prim),
+      readTouched(id), viewport.prepare(scene, info, at, changes)]);
+    batch(() => {
+      stage.value = info;
+      layers.value = all;
+      hierarchy.value = rows;
+      missing.value = result.missing;
+      const seen = new Set(diagnostics.value.map((d) => d.text));
+      diagnostics.value = [...diagnostics.value, ...result.diagnostics.filter((d) => !seen.has(d.text))];
+      unsupported.value = scene.unsupported;
+      layer.value = nextLayer.value = id;
+      selected.value = prim;
+      selectedSpec.value = spec;
+      revision.value++;
+      showScene();
+      viewport.setGhosts(touched);
+      viewport.select(prim);
+      readViewport();
+    });
+  } finally {
+    clearTimeout(slow);
+    progress.value = '';
+    changing = false;
+  }
+  if (!Object.is(time.value, at)) void setTime(time.value);
 });
 export const setVariant = (prim: string, set: string, name: string) =>
   change(() => usd.setVariant(prim, set, name));
@@ -196,23 +271,42 @@ export const setMuted = (id: string, muted: boolean) =>
 
 // ---------------------------------------------------------------- selection
 
-export function select(path: string | null) {
-  selected.value = path;
+/** The rows of a layer, or of the composed scene, unfolded like the last time. */
+async function readRows(id: string | null, reveal: string | null) {
+  const rows = await Hierarchy.load(id, unfolded.get(id), search.value, reveal);
+  unfolded.set(id, rows.unfolded);
+  return rows;
+}
+const readTouched = async (id: string | null) => id ? new Set(await usd.primsTouchedBy(id)) : null;
+
+/** Selects a composed prim. With null, the layer or the scene itself is selected. */
+function select(path: string | null, spec: string | null = null) {
+  batch(() => {
+    selected.value = path;
+    selectedSpec.value = spec;
+  });
   viewport.select(path);
 }
 
-/** Selects a prim spec, and the composed prim that it ends up in. */
-export async function selectSpec(path: string | null) {
-  selectedSpec.value = path;
+/** Selects a row of the hierarchy, or nothing. */
+export async function selectRow(path: string | null) {
   const id = layer.value;
-  if (!id || !path) return select(null);
+  if (!id || !path) return select(path);
+  selectedSpec.value = path;
   const prim = await usd.primFromSpec(id, path);
-  if (layer.value === id && selectedSpec.value === path) select(prim || null);
+  if (layer.value === id && selectedSpec.value === path) select(prim || null, path);
 }
 
+/** Selects what was clicked on, or the closest prim above that the layer has. */
 async function pick(path: string | null) {
-  select(path);
-  if (layer.value) selectedSpec.value = path && (await specOf(path, layer.value));
+  const id = layer.value;
+  if (!id || !path) return select(path);
+  for (const p of [path, ...ancestors(path).reverse()]) {
+    const spec = await specOf(p, id);
+    if (layer.value !== id) return;
+    if (spec) return select(p, spec);
+  }
+  select(null);
 }
 
 /** The place in a layer where a composed prim gets its opinions from. */
@@ -221,21 +315,49 @@ async function specOf(path: string, id: string): Promise<string | null> {
   return info?.stack?.find((o) => o.layer === id)?.path ?? null;
 }
 
-/** Shows one layer on its own, or the composed scene again. */
-export async function focusLayer(id: string | null, spec?: string) {
-  const at = spec ?? (id && selected.value ? await specOf(selected.value, id) : null);
-  batch(() => {
-    layer.value = id;
-    selectedSpec.value = at;
-  });
-  if (spec) await selectSpec(spec);
-  await updateGhosts();
+/**
+ * Where the selection goes in another layer. It stays on its prim if the layer
+ * says something about it, directly or through a reference, or happens to have
+ * a prim at the same path. Otherwise the layer itself gets selected.
+ */
+async function selectionIn(id: string | null, spec?: string): Promise<[prim: string | null, spec: string | null]> {
+  const prim = selected.value;
+  if (!id) return [prim, null];
+  if (spec) {
+    const info = prim && (await usd.primInfo(prim, time.value));
+    const same = info && info.stack?.some((o) => o.layer === id && o.path === spec);
+    return [same ? prim : (await usd.primFromSpec(id, spec)) || null, spec];
+  }
+  const own = prim && (await specOf(prim, id));
+  if (own) return [prim, own];
+  for (const path of [selectedSpec.value, prim])
+    if (path && (await usd.specInfo(id, path))) return [(await usd.primFromSpec(id, path)) || null, path];
+  return [null, null];
 }
 
-async function updateGhosts() {
-  const id = layer.value;
-  const keep = id && new Set(await usd.primsTouchedBy(id));
-  if (layer.value === id) viewport.setGhosts(keep || null);
+/**
+ * Shows one layer on its own, or the composed scene again.
+ * @param spec a prim spec of the layer to select.
+ */
+export function focusLayer(id: string | null, spec?: string) {
+  nextLayer.value = id;
+  return inTurn(async () => {
+    if (nextLayer.value !== id || !stage.value) return; // the user already moved on
+    const [prim, at] = await selectionIn(id, spec);
+    const [rows, touched] = await Promise.all([readRows(id, id ? at : prim), readTouched(id)]);
+    batch(() => {
+      layer.value = id;
+      hierarchy.value = rows;
+      select(prim, at);
+      viewport.setGhosts(touched);
+    });
+  });
+}
+
+/** Steps back: from a prim to its layer, and from there to the whole scene. */
+export function stepOut() {
+  if (selected.value || selectedSpec.value) select(null);
+  else if (layer.value) void focusLayer(null);
 }
 
 // ---------------------------------------------------------------- time
@@ -244,11 +366,11 @@ let busy = false;
 /** Moves to a time. Skips the ones that come while the last is being drawn. */
 export async function setTime(t: number) {
   time.value = t;
-  if (busy) return;
+  if (busy || changing) return;
   busy = true;
   try {
     let shown = NaN;
-    while (time.value !== shown && !Number.isNaN(time.value)) {
+    while (time.value !== shown && !Number.isNaN(time.value) && !changing) {
       shown = time.value;
       const at = target.value;
       const frame = await usd.evaluate(shown);

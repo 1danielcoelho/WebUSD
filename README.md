@@ -52,6 +52,7 @@ Chrome, after `npm run build` and with `npm run preview` running.
 | `src/core/` | The worker that runs the core, its client, and the shared types |
 | `src/files/` | Dialogs, drops, remembered folders, and looking up files by path |
 | `src/viewport/` | The three.js renderer |
+| `src/hierarchy.ts` | The rows of the hierarchy panel, folding and search |
 | `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
 | `tools/make_sample.py` | Writes the sample scene |
 

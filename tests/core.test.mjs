@@ -110,6 +110,44 @@ test('muting a layer takes its opinions away', () => {
   assert.ok(JSON.parse(usd.primChildren('/World')).some((p) => p.name === 'Lights'));
 });
 
+test('finds any text of the hierarchy, in the stage and in a layer', () => {
+  const find = (layer, q, max = 100) => JSON.parse(usd.findRows(layer, q, max));
+  assert.deepEqual(find('', 'pay').paths, ['/World/Tentacle']);
+  assert.ok(find('', 'REF').paths.includes('/World/CrateA'));
+  assert.deepEqual(find('', 'xform ref').paths, ['/World/CrateA', '/World/CrateB']);
+  assert.ok(find('', 'def').paths.includes('/World/Looks'));
+  assert.deepEqual(find('/sample/scene.usda', 'over').paths, ['/World/Ball']);
+  assert.deepEqual(find('/sample/assets/crate.usda', 'variant').paths,
+    ['/Crate{finish=metal}', '/Crate{finish=wood}']);
+  assert.deepEqual([find('', 'e', 2).paths.length, find('', 'e', 2).more], [2, true]);
+});
+
+test('says which prims a variant changes', () => {
+  usd.takeChanges();
+  usd.setVariant('/World/CrateA', 'finish', 'metal');
+  const { resynced, changed } = JSON.parse(usd.takeChanges());
+  assert.deepEqual(resynced, ['/World/CrateA']);
+  assert.ok(changed.every((p) => '/World/CrateA'.startsWith(p)), changed.join());
+  assert.deepEqual(JSON.parse(usd.takeChanges()).resynced, []);
+});
+
+test('mutes the session layer, until it is needed again', () => {
+  const choice = () => JSON.parse(usd.primInfo('/World/CrateA', 1)).variants[0].selection;
+  const session = JSON.parse(usd.layers()).stack[0].id;
+  assert.equal(choice(), 'metal');
+  usd.setLayerMuted(session, true);
+  assert.equal(choice(), 'wood');
+  assert.ok(JSON.parse(usd.layers()).stack[0].muted);
+  usd.setVariant('/World/CrateA', 'finish', 'metal');
+  assert.equal(choice(), 'metal');
+  assert.ok(!JSON.parse(usd.layers()).stack[0].muted);
+});
+
+test('writes lists in layer metadata as text', () => {
+  const { metadata } = JSON.parse(usd.specInfo('/sample/scene.usda', '/'));
+  assert.match(metadata.find((m) => m.key === 'subLayers').value, /^\[\.\/layers\/lighting\.usda, /);
+});
+
 test('survives shaders with nothing plugged in', () => {
   usd.closeStage();
   usd.FS.writeFile('/sample/bare.usda', `#usda 1.0

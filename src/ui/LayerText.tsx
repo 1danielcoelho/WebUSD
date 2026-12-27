@@ -25,7 +25,6 @@ export function LayerText({ id }: { id: string }) {
   const full = useSignal(false);
   useEffect(() => {
     let live = true;
-    result.value = null;
     void usd.layerText(id, full.value).then((r) => { if (live) result.value = r; });
     return () => { live = false; };
   }, [id, full.value, revision.value]);

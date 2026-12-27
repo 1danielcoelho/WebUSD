@@ -1,101 +1,53 @@
-// The prim hierarchy. Children are fetched when a prim is unfolded, and only
-// the rows in view are drawn, so large stages stay quick.
+// The hierarchy panel. Only the rows in view are drawn, so large stages stay quick.
 import { useSignal } from '@preact/signals';
-import { useEffect, useMemo, useRef } from 'preact/hooks';
-import { layer, revision, select, selected, selectedSpec, selectSpec, viewport } from '../app';
-import { usd } from '../core/client';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, viewport } from '../app';
+import { ancestors } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import { Icon, primIcon } from './icons';
+import { ContextMenu } from './Popups';
 
 const ROW = 24;
-interface Line { row: PrimRow; depth: number; open: boolean }
-
-/** The prims above a path, outermost first. Variant braces belong to a name. */
-function ancestors(path: string): string[] {
-  const out: string[] = [];
-  let braces = 0;
-  for (let i = 1; i < path.length; ++i) {
-    if (path[i] === '{') { if (!braces++) out.push(path.slice(0, i)); }
-    else if (path[i] === '}') { --braces; if (i + 1 < path.length) out.push(path.slice(0, i + 1)); }
-    else if (path[i] === '/' && !braces && path[i - 1] !== '}') out.push(path.slice(0, i));
-  }
-  return [...new Set(out)].filter((p) => p !== path);
-}
+const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
 
 export function PrimTree() {
   const id = layer.value;
-  const rev = revision.value;
+  const rows = hierarchy.value;
   const current = id ? selectedSpec.value : selected.value;
-  const query = useSignal('');
-  const results = useSignal<PrimRow[] | null>(null);
-  const version = useSignal(0);
   const scroll = useSignal(0);
   const height = useSignal(600);
+  const menu = useSignal<{ x: number; y: number; row?: PrimRow } | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  /** The row to scroll to as soon as it is there. */
+  const goal = useRef<string | null>(null);
 
-  /** What is unfolded survives a change of the stage, but not of the layer. */
-  const open = useMemo(() => new Set<string>(), [id]);
-  const kids = useMemo(() => new Map<string, PrimRow[]>(), [id, rev]);
-  const fetchKids = async (path: string) => {
-    if (kids.has(path)) return;
-    kids.set(path, id ? await usd.specChildren(id, path) : await usd.primChildren(path));
-  };
-  const unfold = async (path: string) => {
-    await fetchKids(path);
-    open.add(path);
-  };
-
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      await fetchKids('/');
-      // Unfold what was open before, or else the first levels until they branch.
-      if (open.size) await Promise.all([...open].map(fetchKids));
-      else for (let p = '/', n = 0; n < 4; ++n) {
-        const list = kids.get(p)!;
-        if (list.length !== 1 || !list[0].kids) break;
-        await unfold((p = list[0].path));
-      }
-      if (live) version.value++;
-    })();
-    return () => { live = false; };
-  }, [kids]);
-
-  const lines: Line[] = [];
-  void version.value;
-  if (results.value) {
-    for (const row of results.value) lines.push({ row, depth: 0, open: false });
-  } else {
-    const walk = (path: string, depth: number) => {
-      for (const row of kids.get(path) ?? []) {
-        const isOpen = open.has(row.path);
-        lines.push({ row, depth, open: isOpen });
-        if (isOpen) walk(row.path, depth + 1);
-      }
-    };
-    walk('/', 0);
-  }
+  void rows?.version.value;
+  const lines = rows?.lines ?? [];
+  const matches = rows?.matches;
 
   // Bring a selection made elsewhere into view.
-  const linesNow = useRef(lines);
-  linesNow.current = lines;
-  useEffect(() => {
-    if (!current || current === '/') return;
-    let live = true;
-    void (async () => {
-      if (!results.value) for (const p of ancestors(current)) await unfold(p);
-      if (!live) return;
-      version.value++;
-      requestAnimationFrame(() => {
-        const at = linesNow.current.findIndex((l) => l.row.path === current) * ROW;
-        const el = box.current;
-        if (!el || at < 0) return;
-        if (at < el.scrollTop || at > el.scrollTop + el.clientHeight - ROW)
-          el.scrollTop = at - el.clientHeight / 2;
-      });
-    })();
-    return () => { live = false; };
-  }, [current, kids]);
+  useLayoutEffect(() => {
+    goal.current = current;
+    if (current) void rows?.reveal(current);
+  }, [current, rows]);
+  // Without a selection to look at, show the first thing that was found.
+  useLayoutEffect(() => {
+    if (!matches?.size) return;
+    const at = scroll.peek() / ROW, end = (scroll.peek() + height.peek()) / ROW - 1;
+    if (!lines.some((l, i) => l.match && i >= at && i <= end))
+      goal.current = lines.find((l) => l.match)?.row.path ?? null;
+  }, [matches]);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    const at = goal.current ? lines.findIndex((l) => l.row.path === goal.current) : -1;
+    if (at >= 0) {
+      goal.current = null;
+      if (at * ROW < el.scrollTop || at * ROW > el.scrollTop + el.clientHeight - ROW)
+        el.scrollTop = at * ROW - el.clientHeight / 2;
+    }
+    // Scroll events come a frame late, and the rows would be missing until then.
+    scroll.value = el.scrollTop;
+  });
 
   useEffect(() => {
     const el = box.current!;
@@ -104,72 +56,103 @@ export function PrimTree() {
     return () => watch.disconnect();
   }, []);
 
+  // A new hierarchy already comes with the search applied.
+  const query = search.value;
   useEffect(() => {
-    const q = query.value.trim();
-    if (!q || id) { results.value = null; return; }
-    let live = true;
     const timer = setTimeout(async () => {
-      const found = await usd.findPrims(q);
-      if (live) results.value = found;
-    }, 150);
-    return () => { live = false; clearTimeout(timer); };
-  }, [query.value, id, rev]);
+      await rows?.search(query);
+      // Folding back must not hide what was found and selected.
+      if (!query.trim() && current) {
+        goal.current = current;
+        await rows?.reveal(current);
+      }
+    }, query ? 150 : 0);
+    return () => clearTimeout(timer);
+  }, [query]);
 
-  const choose = (path: string) => { if (id) void selectSpec(path); else select(path); };
-  const toggle = async (row: PrimRow) => {
-    if (open.has(row.path)) open.delete(row.path);
-    else await unfold(row.path);
-    version.value++;
-  };
   const onKey = (e: KeyboardEvent) => {
     const at = lines.findIndex((l) => l.row.path === current);
     const line = lines[at];
-    if (e.key === 'ArrowDown' && at + 1 < lines.length) choose(lines[at + 1].row.path);
-    else if (e.key === 'ArrowUp' && at > 0) choose(lines[at - 1].row.path);
-    else if (e.key === 'ArrowRight' && line?.row.kids && !line.open) void toggle(line.row);
-    else if (e.key === 'ArrowLeft' && line?.open) void toggle(line.row);
+    if (e.key === 'ArrowDown' && at + 1 < lines.length) void selectRow(lines[at + 1].row.path);
+    else if (e.key === 'ArrowUp' && at > 0) void selectRow(lines[at - 1].row.path);
+    else if (e.key === 'ArrowRight' && line?.row.kids && !line.open) void rows!.toggle(line.row.path);
+    else if (e.key === 'ArrowLeft' && line?.open) void rows!.toggle(line.row.path);
     else if (e.key === 'ArrowLeft' && line) {
       const up = ancestors(line.row.path).at(-1);
-      if (up) choose(up);
+      if (up) void selectRow(up);
     } else return;
     e.preventDefault();
   };
+  /** Selects the next match below the selection, or the last one above it. */
+  const step = (back: boolean) => {
+    const at = lines.findIndex((l) => l.row.path === current);
+    const found = lines.flatMap((l, i) => (l.match ? [i] : []));
+    const next = back ? found.findLast((i) => i < at) ?? found.at(-1)
+      : found.find((i) => i > at) ?? found[0];
+    if (next !== undefined) void selectRow(lines[next].row.path);
+  };
+  const openMenu = (e: MouseEvent, row?: PrimRow) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (row) void selectRow(row.path);
+    menu.value = { x: e.clientX, y: e.clientY, row };
+  };
+  const frame = () => { if (selected.value) viewport.frame(selected.value); };
 
   const first = Math.max(0, Math.floor(scroll.value / ROW) - 8);
   const last = Math.min(lines.length, first + Math.ceil(height.value / ROW) + 16);
+  const row = menu.value?.row;
   return (
     <section class="tree-panel" aria-label="Hierarchy">
-      {!id && <label class="search">
+      <label class="search">
         <Icon name="search" />
-        <input type="search" placeholder="Find by name or type" value={query.value}
-          onInput={(e) => { query.value = e.currentTarget.value; }} />
-      </label>}
+        <input type="search" value={query}
+          placeholder={id ? `Find in ${layerNames.value.get(id)}` : 'Find in the composed scene'}
+          onInput={(e) => { search.value = e.currentTarget.value; }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && matches) step(e.shiftKey); }} />
+        {matches && <span class="found" role="status">
+          {matches.size ? `${matches.size.toLocaleString()}${rows!.moreMatches ? '+' : ''} found` : 'None found'}</span>}
+      </label>
       <div class="tree" ref={box} tabIndex={0} role="tree" onKeyDown={onKey}
+        onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
         onScroll={(e) => { scroll.value = e.currentTarget.scrollTop; }}>
-        <div style={{ height: `${lines.length * ROW}px`, position: 'relative' }}>
-          {lines.slice(first, last).map(({ row, depth, open: isOpen }, i) => (
+        <div class="rows" style={{ height: `${lines.length * ROW}px` }}>
+          {lines.slice(first, last).map(({ row, depth, open, match }, i) => (
             <div key={row.path} role="treeitem" aria-selected={row.path === current}
-              aria-expanded={row.kids ? isOpen : undefined} title={row.path}
-              class={`row ${row.path === current ? 'selected' : ''} ${row.inactive ? 'inactive' : ''} ${row.spec === 'Over' ? 'over' : ''}`}
+              aria-expanded={row.kids ? open : undefined} title={row.path}
+              class={`row ${row.path === current ? 'selected' : ''} ${match ? '' : 'other'} ${row.inactive ? 'inactive' : ''} ${row.spec === 'Over' ? 'over' : ''}`}
               style={{ top: `${(first + i) * ROW}px`, paddingLeft: `${6 + depth * 14}px` }}
-              onClick={() => choose(row.path)}
-              onDblClick={() => { if (selected.value) viewport.frame(selected.value); }}>
-              <button class={`fold ${isOpen ? 'open' : ''}`} tabIndex={-1} aria-hidden={!row.kids}
-                style={{ visibility: row.kids && !results.value ? 'visible' : 'hidden' }}
-                onClick={(e) => { e.stopPropagation(); void toggle(row); }}><Icon name="chevron" /></button>
+              onClick={(e) => { e.stopPropagation(); void selectRow(row.path); }}
+              onDblClick={() => { if (row.kids) void rows!.toggle(row.path); }}
+              onContextMenu={(e) => openMenu(e, row)}>
+              <button class={`fold ${open ? 'open' : ''}`} tabIndex={-1} aria-hidden={!row.kids}
+                style={{ visibility: row.kids ? 'visible' : 'hidden' }}
+                onDblClick={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); void rows!.toggle(row.path); }}><Icon name="chevron" /></button>
               <Icon name={row.variant ? 'variant' : primIcon(row.type)} />
               <span class="row-name">{row.name}</span>
-              <span class="row-type">{row.type || (row.variant ? 'variant' : row.spec.toLowerCase())}</span>
-              {row.reference && <span class="tag" title="Has references">ref</span>}
-              {row.payload && <span class="tag" title="Has payloads">pay</span>}
-              {row.instance && <span class="tag" title="Instance of a shared prototype">inst</span>}
+              <span class="row-type">{row.label}</span>
+              {row.tags.map((t) => <span key={t} class="tag" title={TAGS[t]}>{t}</span>)}
             </div>
           ))}
         </div>
-        {!lines.length && version.value > 0 && <p class="hint">
-          {results.value ? 'No prim matches.' : id ? 'This layer defines no prims.' : 'The stage is empty.'}
-        </p>}
+        {rows && !lines.length && <p class="hint">
+          {rows.layer ? 'This layer doesn’t author any prims.' : 'The stage is empty.'}</p>}
       </div>
+      {menu.value && <ContextMenu x={menu.value.x} y={menu.value.y} close={() => { menu.value = null; }}>
+        {row && <>
+          <button disabled={!row.kids} onClick={() => void rows!.expandAll(row.path)}>Expand all below</button>
+          <button disabled={!row.kids} onClick={() => rows!.collapseAll(row.path)}>Collapse all below</button>
+          <hr />
+        </>}
+        <button onClick={() => void rows!.expandAll('/')}>Expand whole hierarchy</button>
+        <button onClick={() => rows!.collapseAll('/')}>Collapse whole hierarchy</button>
+        {row && <>
+          <hr />
+          <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
+          <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
+        </>}
+      </ContextMenu>}
     </section>
   );
 }

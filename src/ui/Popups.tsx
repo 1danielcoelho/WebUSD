@@ -1,0 +1,66 @@
+// Things that open above the page: menus, context menus and dialogs.
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+
+/** Calls `close` on a click outside of the element, and on Escape. */
+function useDismiss(ref: { current: HTMLElement | null }, close: () => void) {
+  useEffect(() => {
+    const listen = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) close();
+    };
+    addEventListener('pointerdown', listen);
+    addEventListener('keydown', listen);
+    return () => { removeEventListener('pointerdown', listen); removeEventListener('keydown', listen); };
+  });
+}
+
+/** A button with a panel below it. */
+export function Menu({ label, children }: { label: ComponentChildren; children: ComponentChildren }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const close = () => ref.current?.removeAttribute('open');
+  useDismiss(ref, close);
+  return (
+    <details class="menu" ref={ref}>
+      <summary>{label}</summary>
+      <div class="menu-panel" onClick={(e) => {
+        if ((e.target as Element).closest('button')) close();
+      }}>{children}</div>
+    </details>
+  );
+}
+
+/** A menu at the pointer. Its owner stops drawing it on `close`. */
+export function ContextMenu({ x, y, close, children }: {
+  x: number; y: number; close: () => void; children: ComponentChildren;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, close);
+  useEffect(() => {
+    addEventListener('blur', close);
+    addEventListener('wheel', close, { passive: true });
+    return () => { removeEventListener('blur', close); removeEventListener('wheel', close); };
+  });
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    el.style.left = `${Math.max(4, Math.min(x, innerWidth - el.offsetWidth - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(y, innerHeight - el.offsetHeight - 4))}px`;
+  }, [x, y]);
+  return (
+    <div class="menu-panel context" ref={ref} onContextMenu={(e) => e.preventDefault()}
+      onClick={(e) => { if ((e.target as Element).closest('button')) close(); }}>{children}</div>
+  );
+}
+
+export function Dialog({ title, close, children }: {
+  title: string; close: () => void; children: ComponentChildren;
+}) {
+  return (
+    <dialog class="dialog" aria-label={title} ref={(d) => { if (d && !d.open) d.showModal(); }}
+      onClose={close} onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
+      <div class="dialog-body">
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </dialog>
+  );
+}

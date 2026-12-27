@@ -1,40 +1,19 @@
 import { useSignal } from '@preact/signals';
-import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
   camera, cameras, choice, choose, createViewport, diagnostics, fileName, giveFolder, grid,
-  hasLights, layer, layerNames, missing, missingTextures, notice, open, openSample, phase, plainMaterials, playing, progress,
+  hasLights, layer, missing, missingTextures, notice, open, openSample, phase, plainMaterials, playing, progress,
   purposes, sceneLights, selected, setCamera, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  target, time, togglePlay, unsupported, viewport,
+  stepOut, target, time, togglePlay, unsupported, viewport, working,
 } from '../app';
 import * as intake from '../files/intake';
+import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
 import { LayerRail } from './LayerRail';
 import { LayerText } from './LayerText';
+import { Dialog, Menu } from './Popups';
 import { PrimTree } from './PrimTree';
-
-/** A button with a panel below it. Closes on a click outside or on Escape. */
-function Menu({ label, children }: { label: ComponentChildren; children: ComponentChildren }) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const close = (e: Event) => {
-      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node))
-        ref.current?.removeAttribute('open');
-    };
-    addEventListener('pointerdown', close);
-    addEventListener('keydown', close);
-    return () => { removeEventListener('pointerdown', close); removeEventListener('keydown', close); };
-  }, []);
-  return (
-    <details class="menu" ref={ref}>
-      <summary>{label}</summary>
-      <div class="menu-panel" onClick={(e) => {
-        if ((e.target as Element).closest('button')) ref.current?.removeAttribute('open');
-      }}>{children}</div>
-    </details>
-  );
-}
 
 const Check = ({ label, value, set }: { label: string; value: boolean; set: (on: boolean) => void }) => (
   <label class="check"><input type="checkbox" checked={value}
@@ -44,9 +23,10 @@ const Check = ({ label, value, set }: { label: string; value: boolean; set: (on:
 function TopBar() {
   const issues = diagnostics.value.length + unsupported.value.length +
     missingTextures.value.length + plainMaterials.value.length;
+  const folder = target.value ? shortPath(target.value.root).slice(0, -fileName.value.length) : '';
   return (
     <header class="top">
-      <Menu label="File">
+      <div class="menus"><Menu label="File">
         <button onClick={() => void open(intake.askForFile)}>Open file… <kbd>Ctrl O</kbd></button>
         <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>
         <button onClick={() => void openSample()}>Open the sample scene</button>
@@ -62,9 +42,15 @@ function TopBar() {
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
         <button onClick={() => viewport.frame(null)}>Frame everything <kbd>A</kbd></button>
       </Menu>
-      <strong class="file" title={target.value?.root}>{fileName.value || 'WebUSD'}</strong>
+      <Menu label="Help">
+        <button onClick={() => { help.value = 'controls'; }}>Controls… <kbd>?</kbd></button>
+        <button onClick={() => { help.value = 'about'; }}>About…</button>
+      </Menu></div>
+      <p class="title" title={target.value ? shortPath(target.value.root) : undefined}>
+        {fileName.value ? <><small>{folder}</small><strong class="file">{fileName.value}</strong></> : 'WebUSD'}
+      </p>
+      <div class="status">
       {progress.value && <span class="progress" role="status">{progress.value}</span>}
-      <span class="space" />
       {issues > 0 && <Menu label={<><Icon name="warning" /> {issues} {issues === 1 ? 'note' : 'notes'}</>}>
         <ul class="issues">
           {missingTextures.value.map((f) => <li key={f}><b>Texture not found</b>{shortPath(f)}</li>)}
@@ -73,6 +59,7 @@ function TopBar() {
           {diagnostics.value.map((d, i) => <li key={i}><b>USD {d.level}</b>{d.text}</li>)}
         </ul>
       </Menu>}
+      </div>
     </header>
   );
 }
@@ -140,16 +127,14 @@ function SceneChoice() {
   if (!from) return null;
   const close = () => { choice.value = null; };
   return (
-    <dialog class="choice" ref={(d) => { if (d && !d.open) d.showModal(); }} onClose={close}
-      onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <h2>Which file is the scene?</h2>
+    <Dialog title="Which file is the scene?" close={close}>
       <div class="choices">
         {from.scenes.map((s) => {
           const at = s.lastIndexOf('/') + 1;
           return <button key={s} onClick={() => choose(s)}><small>{s.slice(0, at)}</small>{s.slice(at)}</button>;
         })}
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -171,14 +156,14 @@ function Timeline() {
   );
 }
 
-/** A thin strip between two columns that drags the width of one of them. */
-function Splitter({ name, sign }: { name: string; sign: 1 | -1 }) {
+/** A thin strip that drags the width of the column to its left. */
+function Splitter({ name }: { name: string }) {
   return <div class="splitter" onPointerDown={(e) => {
     const el = e.currentTarget, app = el.parentElement!, from = e.clientX;
     const width = parseFloat(getComputedStyle(app).getPropertyValue(name));
     el.setPointerCapture(e.pointerId);
     el.onpointermove = (m) => app.style.setProperty(name,
-      `${Math.min(Math.max(width + sign * (m.clientX - from), 150), 640)}px`);
+      `${Math.min(Math.max(width + m.clientX - from, 150), 640)}px`);
     el.onlostpointercapture = () => { el.onpointermove = null; };
   }} />;
 }
@@ -211,20 +196,31 @@ export function App() {
         e.preventDefault();
         void open(intake.askForFile);
       }
+      const field = document.querySelector<HTMLInputElement>('.search input');
+      // The browser would only find the rows in view. Leave it the text of a layer.
+      if ((e.ctrlKey || e.metaKey) && e.key === 'f' && field && !document.querySelector('.layer-text')) {
+        e.preventDefault();
+        field.select();
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((e.target as Element).closest('input, select, textarea, button, summary, dialog')) return;
-      if (e.key === 'f') viewport.frame(selected.value);
+      if ((e.target as Element).closest('input, select, textarea, dialog')) return;
+      const popup = document.querySelector('dialog[open], .menu[open], .context');
+      if (e.key === 'Escape' && !popup) stepOut();
+      else if (e.key === '?') help.value = 'controls';
+      else if (e.key === 'f') viewport.frame(selected.value);
       else if (e.key === 'a') viewport.frame(null);
-      else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+      // On a button, the space bar presses it.
+      else if (e.key === ' ' && !(e.target as Element).closest('button, summary')) { e.preventDefault(); togglePlay(); }
     });
   }, []);
 
   const ready = phase.value === 'ready';
+  useEffect(() => { document.title = fileName.value ? `${fileName.value} – WebUSD` : 'WebUSD'; }, [fileName.value]);
   return (
-    <div class={`app ${ready ? 'ready' : ''}`}>
+    <div class={`app ${ready ? 'ready' : ''}`} aria-busy={working.value > 0}>
       <TopBar />
-      {ready && <><LayerRail /><Splitter name="--rail" sign={1} />
-        <PrimTree /><Splitter name="--tree" sign={1} /></>}
+      {ready && <><LayerRail /><Splitter name="--rail" /><PrimTree /><Splitter name="--tree" />
+        <Inspector /><Splitter name="--info" /></>}
       <main>
         <Banner />
         <div class="view">
@@ -234,8 +230,6 @@ export function App() {
               <button aria-pressed={!asText.value} onClick={() => { asText.value = false; }}>3D</button>
               <button aria-pressed={asText.value} onClick={() => { asText.value = true; }}>Text</button>
             </div>}
-            {layer.value && !asText.value && <span class="badge">
-              Faded: not touched by {layerNames.value.get(layer.value)}</span>}
             <span class="space" />
             {cameras.value.length > 0 && !(layer.value && asText.value) &&
               <select aria-label="Camera" value={camera.value ?? ''}
@@ -249,8 +243,8 @@ export function App() {
         </div>
         {ready && <Timeline />}
       </main>
-      {ready && <><Splitter name="--info" sign={-1} /><Inspector /></>}
       <SceneChoice />
+      <Help />
       {dragging.value && <div class="drop">Drop to open</div>}
     </div>
   );

@@ -4,12 +4,16 @@
 
 #include "pxr/base/plug/registry.h"
 #include "pxr/base/tf/diagnosticMgr.h"
+#include "pxr/base/tf/notice.h"
+#include "pxr/base/tf/stringUtils.h"
+#include "pxr/base/tf/weakBase.h"
 #include "pxr/base/work/threadLimits.h"
 #include "pxr/usd/ar/asset.h"
 #include "pxr/usd/ar/resolver.h"
 #include "pxr/usd/sdf/layer.h"
 #include "pxr/usd/usd/variantSets.h"
 #include "pxr/usd/usd/editContext.h"
+#include "pxr/usd/usd/notice.h"
 
 #include <emscripten/bind.h>
 
@@ -33,6 +37,23 @@ public:
 };
 Diagnostics gDiagnostics;
 
+/// Collects what changes on the stage, so that the page can redraw only that.
+struct Changes : TfWeakBase {
+    void add(const UsdNotice::ObjectsChanged& n) {
+        for (const SdfPath& p : n.GetResyncedPaths()) resynced.insert(p.GetPrimPath());
+        for (const SdfPath& p : n.GetChangedInfoOnlyPaths()) {
+            // Primvars are inherited, so everything below may look different.
+            const bool inherited = p.IsPropertyPath() &&
+                                   TfStringStartsWith(p.GetName(), "primvars:");
+            (inherited ? resynced : changed).insert(p.GetPrimPath());
+        }
+    }
+    void reset() { resynced.clear(); changed.clear(); }
+    SdfPathSet resynced;   // these prims and everything below them
+    SdfPathSet changed;    // only these prims
+};
+Changes gChanges;
+
 /// Layers read while a stage is being opened. Opening takes several rounds, and
 /// this keeps each round from reading the same files again.
 std::vector<SdfLayerRefPtr> gKept;
@@ -41,6 +62,7 @@ void init() {
     ArSetPreferredResolver("WebResolver");
     WorkSetConcurrencyLimit(1);
     TfDiagnosticMgr::GetInstance().AddDelegate(&gDiagnostics);
+    TfNotice::Register(TfCreateWeakPtr(&gChanges), &Changes::add);
 }
 
 std::string version() {
@@ -76,6 +98,8 @@ std::string openStage(const std::string& path) {
     } else {
         gStage.Reset();
     }
+    gChanges.reset();
+    gChanges.resynced.insert(SdfPath::AbsoluteRootPath());
     Json j;
     j.beginObj().kv("ok", bool(stage));
     j.key("misses").beginArr();
@@ -84,10 +108,24 @@ std::string openStage(const std::string& path) {
     return j.out;
 }
 
+/// Prims that changed since the last call or since the stage was opened.
+std::string takeChanges() {
+    Json j;
+    j.beginObj().key("resynced").beginArr();
+    for (const SdfPath& p : gChanges.resynced) j.val(p.GetString());
+    j.endArr().key("changed").beginArr();
+    for (const SdfPath& p : gChanges.changed) j.val(p.GetString());
+    j.endArr().endObj();
+    gChanges.reset();
+    return j.out;
+}
+
 /// Changes a variant in the session layer, which is never saved.
 bool setVariant(const std::string& path, const std::string& set, const std::string& name) {
     UsdPrim p = gStage ? gStage->GetPrimAtPath(SdfPath(path)) : UsdPrim();
     if (!p) return false;
+    // The choice would have no effect in a muted layer.
+    gStage->UnmuteLayer(gStage->GetSessionLayer()->GetIdentifier());
     UsdEditContext session(gStage, gStage->GetSessionLayer());
     UsdVariantSet v = p.GetVariantSet(set);
     return name.empty() ? v.ClearVariantSelection() : v.SetVariantSelection(name);
@@ -131,6 +169,7 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("closeStage", &closeStage);
     function("takeMisses", &misses);
     function("takeDiagnostics", &takeDiagnostics);
+    function("takeChanges", &takeChanges);
     function("readAsset", &readAsset);
     function("setVariant", &setVariant);
 
@@ -139,7 +178,7 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setLayerMuted", &setLayerMuted);
     function("layerText", &layerText);
     function("primChildren", &primChildren);
-    function("findPrims", &findPrims);
+    function("findRows", &findRows);
     function("primInfo", &primInfo);
     function("propertyInfo", &propertyInfo);
     function("primsTouchedBy", &primsTouchedBy);

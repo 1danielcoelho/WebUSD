@@ -9,9 +9,11 @@ std::string layers();
 std::string setLayerMuted(const std::string& id, bool muted);
 std::string layerText(const std::string& id, bool full);
 
+// The composed stage, or one layer if an id is given.
+std::string findRows(const std::string& layerId, const std::string& query, int limit);
+
 // The composed stage.
 std::string primChildren(const std::string& path);
-std::string findPrims(const std::string& query, int limit);
 std::string primInfo(const std::string& path, double time);
 std::string propertyInfo(const std::string& prim, const std::string& name, double time);
 std::string primsTouchedBy(const std::string& layerId);

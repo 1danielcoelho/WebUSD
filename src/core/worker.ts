@@ -3,9 +3,10 @@
 import coreUrl from '../../native/dist/webusd.js?url';
 import wasmUrl from '../../native/dist/webusd.wasm?url';
 import { reader, type ReadFile } from '../files/sources';
+import { ancestors } from './paths';
 import type {
-  Diagnostic, Frame, Geometry, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
-  PropertyInfo, Scene, Source, StageInfo,
+  Changes, Diagnostic, Frame, Geometry, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
+  PropertyInfo, Rows, Scene, Source, StageInfo,
 } from './types';
 
 /** The functions bound in native/src/main.cpp. Strings hold JSON. */
@@ -22,6 +23,7 @@ interface Core {
   closeStage(): void;
   takeMisses(): string[];
   takeDiagnostics(): string;
+  takeChanges(): string;
   readAsset(path: string): Uint8Array | null;
   setVariant(prim: string, set: string, name: string): boolean;
   stageInfo(): string;
@@ -29,7 +31,7 @@ interface Core {
   setLayerMuted(id: string, muted: boolean): string;
   layerText(id: string, full: boolean): string;
   primChildren(path: string): string;
-  findPrims(query: string, limit: number): string;
+  findRows(layer: string, query: string, limit: number): string;
   primInfo(path: string, time: number): string;
   propertyInfo(prim: string, name: string, time: number): string;
   primsTouchedBy(layer: string): string;
@@ -63,6 +65,7 @@ let read: ReadFile = async () => null;
 let root = '';
 /** What became of every USD file asked for so far. */
 const tried = new Map<string, boolean>();
+let missing: string[] = [];
 
 /** Copies a file into the core's file system. False if there is no such file. */
 async function provide(path: string): Promise<boolean> {
@@ -95,7 +98,8 @@ async function openUntilComplete(): Promise<OpenResult> {
         gone.delete(m);
         if (tried.get(m)) for (const g of gone) if (g.endsWith('/' + m)) gone.delete(g);
       }
-      return { ok, missing: [...gone].sort(), diagnostics: JSON.parse(core.takeDiagnostics()) };
+      missing = [...gone].sort();
+      return { ok, missing, diagnostics: JSON.parse(core.takeDiagnostics()) };
     }
   }
 }
@@ -105,7 +109,35 @@ async function complete(): Promise<OpenResult> {
   const wanted = core.takeMisses().filter((m) => isUsd(m) && !tried.has(m));
   const found = await Promise.all(wanted.map(provide));
   if (found.some(Boolean)) return openUntilComplete();
-  return { ok: true, missing: [], diagnostics: JSON.parse(core.takeDiagnostics()) };
+  missing = [...new Set([...missing, ...wanted.filter((m) => m.startsWith('/'))])].sort();
+  return { ok: true, missing, diagnostics: JSON.parse(core.takeDiagnostics()) };
+}
+
+// ---------------------------------------------------------------- hierarchy
+
+const childrenOf = (layer: string | null, path: string): PrimRow[] =>
+  JSON.parse(layer ? core.specChildren(layer, path) : core.primChildren(path));
+
+/** Everything below a prim, level by level. Stops at a sensible size. */
+function subtree(layer: string | null, path: string): Rows {
+  const out: Rows = [];
+  const todo = [path];
+  let count = 0;
+  for (let i = 0; i < todo.length && count < 50_000; ++i) {
+    const rows = childrenOf(layer, todo[i]);
+    out.push([todo[i], rows]);
+    count += rows.length;
+    for (const r of rows) if (r.kids) todo.push(r.path);
+  }
+  return out;
+}
+
+/** Rows that contain all words of the query, and the rows it takes to show them. */
+function search(layer: string | null, query: string) {
+  const { paths, more }: { paths: string[]; more: boolean } =
+    JSON.parse(core.findRows(layer ?? '', query, 5000));
+  const above = new Set(paths.flatMap(ancestors));
+  return { paths, more, above: [...above].map((p): Rows[number] => [p, childrenOf(layer, p)]) };
 }
 
 // ---------------------------------------------------------------- calls
@@ -143,15 +175,17 @@ const api = {
   layers: (): Layers => JSON.parse(core.layers()),
   layerText: (id: string, full: boolean): { text: string; elided: number } =>
     JSON.parse(core.layerText(id, full)),
-  primChildren: (path: string): PrimRow[] => JSON.parse(core.primChildren(path)),
-  findPrims: (query: string): PrimRow[] => JSON.parse(core.findPrims(query, 500)),
+  changes: (): Changes => JSON.parse(core.takeChanges()),
+  // These look at the composed stage, or at one layer if they are given one.
+  children: (layer: string | null, paths: string[]): Rows =>
+    paths.map((p) => [p, childrenOf(layer, p)]),
+  subtree,
+  search,
   primInfo: (path: string, time: number): PrimInfo | null => JSON.parse(core.primInfo(path, time)),
   propertyInfo: (prim: string, name: string, time: number): PropertyInfo | null =>
     JSON.parse(core.propertyInfo(prim, name, time)),
   primsTouchedBy: (layer: string): string[] => JSON.parse(core.primsTouchedBy(layer)),
   primFromSpec: (layer: string, path: string) => core.primFromSpec(layer, path),
-  specChildren: (layer: string, path: string): PrimRow[] =>
-    JSON.parse(core.specChildren(layer, path)),
   specInfo: (layer: string, path: string): PrimInfo | null =>
     JSON.parse(core.specInfo(layer, path)),
 

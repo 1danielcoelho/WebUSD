@@ -4,11 +4,11 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import {
-  focusLayer, layer, layerColors, layerNames, playing, revision, select, selected, selectedSpec,
-  setVariant, shortPath, time,
+  fileName, focusLayer, layer, layerColors, layerNames, layers, playing, revision, selected, selectedSpec,
+  selectRow, setVariant, shortPath, time,
 } from '../app';
 import { usd } from '../core/client';
-import type { AttrInfo, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
+import type { AttrInfo, LayerNode, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
 import { Icon, primIcon } from './icons';
 
 /** Keeps the last result of an async query while its inputs change. */
@@ -44,10 +44,9 @@ function Section({ title, count, children, closed }: {
 
 function PathLinks({ paths }: { paths: string[] }) {
   return <>{paths.map((p) => (
-    <button key={p} class="path-link" title={p} onClick={() => {
-      const prim = p.replace(/\.[^/]*$/, '');
-      if (layer.value) void focusLayer(null);
-      select(prim);
+    <button key={p} class="path-link" title={p} onClick={async () => {
+      if (layer.value) await focusLayer(null);
+      void selectRow(p.replace(/\.[^/]*$/, ''));
     }}>{p}</button>
   ))}</>;
 }
@@ -164,17 +163,39 @@ function Properties({ info, composed }: { info: PrimInfo; composed: boolean }) {
   );
 }
 
+/** Says that a layer is shown without its sublayers, and leads to them. */
+function Sublayers({ id }: { id: string }) {
+  const find = (list: LayerNode[]): LayerNode | undefined => {
+    for (const l of list) {
+      const hit = l.id === id ? l : find(l.children);
+      if (hit) return hit;
+    }
+  };
+  const subs = find(layers.value?.stack ?? [])?.children ?? [];
+  if (!subs.length) return null;
+  return (
+    <Section title="Sublayers" count={subs.length}>
+      <p class="hint">Not included here: you see only what {layerNames.value.get(id)} itself authors.</p>
+      <ol class="opinions">{subs.map((l) => <li key={l.id}>
+        {l.muted || l.missing ? <span class="value none">{l.name} ({l.muted ? 'muted' : 'not found'})</span>
+          : <LayerChip id={l.id} />}</li>)}</ol>
+    </Section>
+  );
+}
+
 export function Inspector() {
-  const id = layer.value;
-  const path = (id ? selectedSpec.value : selected.value) ?? '/';
+  const shown = layer.value;
+  const path = (shown ? selectedSpec.value : selected.value) ?? '/';
   // While playing, reading every value again would slow the picture down.
   const at = playing.value ? 0 : time.value;
   const info = useQuery(
-    async () => ({ id, info: id ? await usd.specInfo(id, path) : await usd.primInfo(path, time.peek()) }),
-    [id, path, at, revision.value]);
-  if (!info || info.id !== id) return <aside class="inspector" />;
-  const p = info.info;
-  if (!p) return <aside class="inspector"><p class="hint">Nothing here for {path}.</p></aside>;
+    async () => ({ id: shown, path,
+      info: shown ? await usd.specInfo(shown, path) : await usd.primInfo(path, time.peek()) }),
+    [shown, path, at, revision.value]);
+  if (!info) return <aside class="inspector" />;
+  // Until the answer for a new selection is there, the last one stays.
+  const { id, info: p } = info;
+  if (!p) return <aside class="inspector"><p class="hint">Nothing here for {info.path}.</p></aside>;
   const isRoot = p.path === '/';
   const states = [p.active === false && 'inactive', p.loaded === false && 'unloaded',
     p.visible === false && 'hidden', p.instance && 'instance', p.proxy && 'instance proxy',
@@ -184,14 +205,18 @@ export function Inspector() {
       <header>
         <Icon name={isRoot ? 'stack' : primIcon(p.type)} />
         <div>
-          <h1>{isRoot ? (id ? layerNames.value.get(id) : 'Stage') : p.name || p.path}</h1>
-          <p class="sub">{isRoot ? (id ? 'Layer metadata' : 'Metadata of the whole scene')
+          <p class="kind">{isRoot ? (id ? 'Selected layer' : 'Composed scene') : 'Selected prim'}
+            {id && !isRoot && <>, only in <LayerChip id={id} /></>}</p>
+          <h1>{isRoot ? (id ? layerNames.value.get(id) : fileName.value) : p.name || p.path}</h1>
+          <p class="sub">{isRoot ? (id ? shortPath(id) : 'Nothing selected. This is the metadata of the stage.')
             : `${id ? p.spec.toLowerCase() + ' ' : ''}${p.type || 'untyped prim'}`}
             {states.map((s) => <span key={s} class="tag">{s}</span>)}</p>
           {!isRoot && <button class="prim-path" title="Copy path"
             onClick={() => void navigator.clipboard.writeText(p.path)}>{p.path}</button>}
         </div>
       </header>
+
+      {id && isRoot && <Sublayers id={id} />}
 
       {!!p.variants?.length && <Section title="Variants">
         {p.variants.map((v) => (

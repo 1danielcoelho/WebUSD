@@ -5,7 +5,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { usd } from '../core/client';
-import type { CameraInfo, Frame, LightInfo, Scene, SceneItem, StageInfo } from '../core/types';
+import { isUnder } from '../core/paths';
+import type { CameraInfo, Changes, Frame, LightInfo, Scene, SceneItem, StageInfo } from '../core/types';
 import { fill, toBufferGeometry } from './geometry';
 import { makeLight, updateLight } from './lights';
 import { Materials } from './materials';
@@ -56,6 +57,8 @@ export class Viewport {
   private studio: THREE.Texture;
   private pmrem: THREE.PMREMGenerator;
   private dome: THREE.WebGLRenderTarget | null = null;
+  /** Describes the dome light in use, to not build the same one twice. */
+  private domeKey = '';
   private sceneLights = true;
   private dirty = true;
   /** Counts up with every load, so that late results of older ones are dropped. */
@@ -88,10 +91,7 @@ export class Viewport {
     new ResizeObserver(() => this.resize()).observe(host);
     this.setGrid(1);
     renderer.setAnimationLoop(() => {
-      if (!this.dirty) return;
-      this.dirty = false;
-      this.fitClipping();
-      renderer.render(scene, this.camera);
+      if (this.dirty) this.draw();
     });
   }
 
@@ -101,19 +101,14 @@ export class Viewport {
 
   clear() {
     ++this.epoch;
-    for (const { object } of this.entries) {
-      if (object instanceof THREE.DirectionalLight) object.target.removeFromParent();
-      object?.removeFromParent();
-      if (object instanceof THREE.InstancedMesh) object.dispose();
-      if (isDrawable(object) && !(object instanceof THREE.Mesh))
-        (object.material as THREE.Material).dispose();
-    }
+    this.entries.forEach((e) => this.remove(e));
     for (const g of this.geometries.values()) g.dispose();
     this.geometries.clear();
     this.entries = [];
     this.materials?.dispose();
     this.dome?.dispose();
     this.dome = null;
+    this.domeKey = '';
     this.through = null;
     this.scene.background = new THREE.Color(0x24272b);
     this.bounds.makeEmpty();
@@ -122,8 +117,16 @@ export class Viewport {
     this.invalidate();
   }
 
-  /** Shows a scene. Keeps the view if `keepView` is set, else frames everything. */
-  async load(scene: Scene, stage: StageInfo, time: number, keepView: boolean) {
+  private remove({ object }: Entry) {
+    if (object instanceof THREE.DirectionalLight) object.target.removeFromParent();
+    object?.removeFromParent();
+    if (object instanceof THREE.InstancedMesh) object.dispose();
+    if (isDrawable(object) && !(object instanceof THREE.Mesh))
+      (object.material as THREE.Material).dispose();
+  }
+
+  /** Shows a new scene, piece by piece as it arrives, and frames it. */
+  async load(scene: Scene, stage: StageInfo, time: number) {
     this.clear();
     const epoch = this.epoch;
     this.root.rotation.x = stage.upAxis === 'Z' ? -Math.PI / 2 : 0;
@@ -144,16 +147,9 @@ export class Viewport {
     this.updateLighting(stage);
 
     // One item per set of buffers fetches them; the others share.
-    const users = new Map<string, Entry[]>();
-    for (const e of this.entries) {
-      if (e.item.geom === undefined) continue;
-      const list = users.get(e.item.geom);
-      if (list) list.push(e);
-      else users.set(e.item.geom, [e]);
-    }
-    const todo = [...users.values()];
+    const todo = [...Map.groupBy(this.entries.filter((e) => e.item.geom), (e) => e.item.geom!).values()];
     const total = todo.length;
-    let framed = keepView;
+    let framed = false;
     for (let done = 0; done < total;) {
       const batch = todo.slice(done, done + 48);
       const buffers = await usd.geometry(batch.map((list) => list[0].item.id));
@@ -161,7 +157,10 @@ export class Viewport {
       buffers.forEach((g, i) => {
         const geometry = toBufferGeometry(g);
         this.geometries.set(batch[i][0].item.geom!, geometry);
-        for (const entry of batch[i]) this.addDrawable(entry, geometry);
+        for (const entry of batch[i]) {
+          this.root.add(this.makeDrawable(entry, geometry));
+          this.show(entry);
+        }
       });
       done += batch.length;
       this.options.onProgress(done, total);
@@ -172,10 +171,83 @@ export class Viewport {
     if (epoch !== this.epoch) return;
     this.apply(frame);
     this.refresh();
-    if (!keepView) this.frame(null);
+    this.frame(null);
   }
 
-  private addDrawable(entry: Entry, geometry: THREE.BufferGeometry) {
+  /**
+   * Gets ready to show the scene after a change to the stage. Everything that
+   * did not change is kept. The picture stays as it is until the returned
+   * function is called, and is complete right after.
+   */
+  async prepare(scene: Scene, stage: StageInfo, time: number, changes: Changes): Promise<() => void> {
+    const epoch = this.epoch;
+    const materials = this.materials!;
+    const dirty = (p: string) =>
+      changes.resynced.some((r) => isUnder(p, r) || isUnder(r, p)) ||
+      changes.changed.some((c) => isUnder(c, p));
+    const reshaped = (i: SceneItem) => dirty(i.geom!) || !!i.deps?.some(dirty);
+    // The rest of an item can be updated in place.
+    const look = (i: SceneItem) =>
+      JSON.stringify({ ...i, id: 0, matrix: 0, visible: 0, moves: 0, deforms: 0, camera: 0 });
+    const place = (i: SceneItem) => `${i.path}|${i.instancer ?? ''}`;
+    const old = new Map(this.entries.map((e) => [place(e.item), e]));
+    const releaseMaterials = materials.forget(dirty);
+
+    const kept = new Set<Entry>();
+    const geometries = new Map<string, THREE.BufferGeometry>();
+    const wanted = new Map<string, number>();
+    for (const item of scene.items) {
+      if (!item.geom || geometries.has(item.geom) || wanted.has(item.geom)) continue;
+      const had = this.geometries.get(item.geom);
+      if (had && !reshaped(item)) geometries.set(item.geom, had);
+      else wanted.set(item.geom, item.id);
+    }
+    const entries = scene.items.map((item): Entry => {
+      const was = old.get(place(item));
+      if (!was?.object || kept.has(was) || look(was.item) !== look(item)) return { item };
+      if (item.geom && (wanted.has(item.geom) || item.materials?.some((m) => m && dirty(m)))) return { item };
+      kept.add(was);
+      return { item, object: was.object, material: was.material };
+    });
+
+    const names = [...wanted.keys()], ids = [...wanted.values()];
+    for (let i = 0; i < ids.length; i += 48) {
+      const buffers = await usd.geometry(ids.slice(i, i + 48));
+      buffers.forEach((g, n) => geometries.set(names[i + n], toBufferGeometry(g)));
+    }
+    for (const e of entries) if (!e.object && e.item.geom) this.makeDrawable(e, geometries.get(e.item.geom)!);
+    const [frame] = await Promise.all([usd.evaluate(time), materials.ready()]);
+
+    return () => {
+      if (epoch !== this.epoch) return;
+      const through = this.through?.item.path;
+      for (const e of this.entries) if (!kept.has(e)) this.remove(e);
+      const used = new Set(geometries.values());
+      for (const g of this.geometries.values()) if (!used.has(g)) g.dispose();
+      releaseMaterials();
+      this.entries = entries;
+      this.geometries = geometries;
+      for (const e of entries) {
+        if (e.item.kind === 'light' && !e.object) this.addLight(e);
+        else if (e.object) {
+          e.object.userData.entry = e;
+          if (!e.item.instancer && !(e.object instanceof THREE.DirectionalLight))
+            e.object.matrix.fromArray(e.item.matrix);
+          if (!e.object.parent) this.root.add(e.object);
+          this.show(e);
+        }
+      }
+      if (through) {
+        this.through = entries.find((e) => e.item.path === through) ?? null;
+        if (!this.through) this.options.onLeaveCamera();
+      }
+      this.updateLighting(stage);
+      this.apply(frame);
+      this.refresh();
+    };
+  }
+
+  private makeDrawable(entry: Entry, geometry: THREE.BufferGeometry) {
     const { item } = entry;
     const hasColors = !!geometry.getAttribute('color');
     const color = new THREE.Color(...(item.color ?? [0.7, 0.7, 0.7]));
@@ -203,8 +275,7 @@ export class Viewport {
     object.userData.entry = entry;
     entry.object = object;
     entry.material = object.material;
-    this.root.add(object);
-    this.show(entry);
+    return object;
   }
 
   // -------------------------------------------------------------- lights
@@ -257,20 +328,28 @@ export class Viewport {
     this.headlight.visible = !own;
     for (const e of this.entries)
       if (e.item.kind === 'light' && e.object) e.object.visible = own && e.item.visible;
-    this.scene.environment = own ? null : this.studio;
-    this.scene.environmentIntensity = own ? 1 : 0.6;
-    this.scene.environmentRotation.set(0, 0, 0);
-    this.scene.background = new THREE.Color(0x24272b);
-    const dome = this.entries.find((e) => e.item.light?.type.startsWith('DomeLight') && e.item.visible);
-    if (own && dome) void this.setDome(dome, stage);
+    const dome = own && this.entries.find((e) =>
+      e.item.light?.type.startsWith('DomeLight') && e.item.visible);
+    const key = dome ? JSON.stringify([dome.item.light, stage.upAxis,
+      dome.item.matrix.map((x) => x.toFixed(4))]) : '';
+    // A dome replaces the last one when it is ready, so that it does not flash.
+    if (key && key === this.domeKey) return this.invalidate();
+    this.domeKey = key;
+    if (dome) void this.setDome(dome, stage);
+    else {
+      this.scene.environment = own ? null : this.studio;
+      this.scene.environmentIntensity = own ? 1 : 0.6;
+      this.scene.environmentRotation.set(0, 0, 0);
+      this.scene.background = new THREE.Color(0x24272b);
+    }
     this.invalidate();
   }
 
   private async setDome(entry: Entry, stage: StageInfo) {
     const info = entry.item.light!;
-    const epoch = this.epoch;
+    const epoch = this.epoch, key = this.domeKey;
     let map = info.texture ? await this.materials!.image(info.texture) : null;
-    if (epoch !== this.epoch || !this.sceneLights) return;
+    if (epoch !== this.epoch || key !== this.domeKey) return;
     const textured = !!map;
     if (!map) {
       map = new THREE.DataTexture(new Float32Array(32).fill(1), 4, 2,
@@ -294,6 +373,7 @@ export class Viewport {
       new THREE.Matrix4().fromArray(entry.item.matrix)));
     turn.premultiply(this.root.matrixWorld);
     this.scene.environmentRotation.setFromRotationMatrix(turn);
+    this.scene.background = new THREE.Color(0x24272b);
     if (textured) {
       this.scene.background = map;
       this.scene.backgroundRotation.copy(this.scene.environmentRotation);
@@ -524,11 +604,18 @@ export class Viewport {
   private resize() {
     const { clientWidth: w, clientHeight: h } = this.host;
     if (!w || !h) return;
+    // This clears the canvas, so draw again before the browser shows it.
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     if (this.through) this.lookThrough(this.through);
-    this.invalidate();
+    this.draw();
+  }
+
+  private draw() {
+    this.dirty = false;
+    this.fitClipping();
+    this.renderer.render(this.scene, this.camera);
   }
 
   // -------------------------------------------------------------- input
