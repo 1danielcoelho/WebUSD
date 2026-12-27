@@ -1,0 +1,105 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        float3[] extent = [(-3, 0, -3), (3, 0, 3)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        rel material:binding = </World/Looks/Floor>
+        point3f[] points = [(-3, 0, 3), (3, 0, 3), (3, 0, -3), (-3, 0, -3)]
+        texCoord2f[] primvars:st = [(0, 0), (3, 0), (3, 3), (0, 3)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+    }
+
+    def "Looks"
+    {
+        def Material "Floor"
+        {
+            token outputs:surface.connect = </World/Looks/Floor/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Floor/Color.outputs:rgb>
+                float inputs:roughness = 0.6
+                token outputs:surface
+            }
+
+            def Shader "St"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+
+            def Shader "Color"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @../assets/textures/floor.png@
+                token inputs:sourceColorSpace = "sRGB"
+                float2 inputs:st.connect = </World/Looks/Floor/St.outputs:result>
+                token inputs:wrapS = "repeat"
+                token inputs:wrapT = "repeat"
+                color3f outputs:rgb
+            }
+        }
+    }
+
+    def Xform "CrateA" (
+        prepend references = @../assets/crate.usda@
+    )
+    {
+        float3 xformOp:rotateXYZ = (0, 18, 0)
+        double3 xformOp:translate = (-1.5, 0, -0.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def Xform "CrateB" (
+        prepend references = @../assets/crate.usda@
+        variants = {
+            string finish = "metal"
+        }
+    )
+    {
+        float3 xformOp:rotateXYZ = (0, -12, 0)
+        float3 xformOp:scale = (0.6, 0.6, 0.6)
+        double3 xformOp:translate = (-1.35, 1, -0.45)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Xform "Tentacle" (
+        prepend payload = @../assets/tentacle.usda@
+    )
+    {
+        double3 xformOp:translate = (0.4, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def PointInstancer "Pebbles"
+    {
+        point3f[] positions = [(1.3, 0.09, 0), (1.2693332, 0.09, 0.23293714), (1.1794229, 0.09, 0.45), (1.0363961, 0.09, 0.6363961), (0.85, 0.09, 0.7794229), (0.63293713, 0.09, 0.86933327), (0.4, 0.09, 0.9), (0.16706286, 0.09, 0.86933327), (-0.05, 0.09, 0.7794229), (-0.2363961, 0.09, 0.6363961), (-0.37942287, 0.09, 0.45), (-0.46933323, 0.09, 0.23293714), (-0.5, 0.09, 1.1021821e-16), (-0.46933323, 0.09, -0.23293714), (-0.37942287, 0.09, -0.45), (-0.2363961, 0.09, -0.6363961), (-0.05, 0.09, -0.7794229), (0.16706286, 0.09, -0.86933327), (0.4, 0.09, -0.9), (0.63293713, 0.09, -0.86933327), (0.85, 0.09, -0.7794229), (1.0363961, 0.09, -0.6363961), (1.1794229, 0.09, -0.45), (1.2693332, 0.09, -0.23293714)]
+        int[] protoIndices = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        rel prototypes = </World/Pebbles/Protos/Pebble>
+
+        def "Protos"
+        {
+            def Sphere "Pebble"
+            {
+                color3f[] primvars:displayColor = [(0.85, 0.45, 0.3)]
+                double radius = 0.09
+            }
+        }
+    }
+}
+

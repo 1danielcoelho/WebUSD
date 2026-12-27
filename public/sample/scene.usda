@@ -1,0 +1,38 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = "The WebUSD sample scene."
+    endTimeCode = 96
+    framesPerSecond = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    subLayers = [
+        @./layers/lighting.usda@,
+        @./layers/animation.usda@,
+        @./layers/layout.usda@
+    ]
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    kind = "assembly"
+)
+{
+    def "Cameras"
+    {
+        def Camera "Main"
+        {
+            float2 clippingRange = (0.1, 1000)
+            float focalLength = 35
+            matrix4d xformOp:transform = ( (0.8462328400897506, 0, -0.5328132696861393, 0), (-0.13716108453159426, 0.9662974674959374, -0.21784407543253206, 0), (0.5148561131459463, 0.2574280565729732, 0.8177126502906206, -0), (3.6000000000000005, 2.6000000000000005, 5.400000000000001, 1) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+    }
+
+    over "Ball"
+    {
+        color3f[] primvars:displayColor = [(0.86, 0.3, 0.42)]
+    }
+}
+

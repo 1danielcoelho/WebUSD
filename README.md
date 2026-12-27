@@ -1,0 +1,59 @@
+# WebUSD
+
+Open, look at and take apart USD scenes in the browser. Drop a file or a folder
+on the page. There is no server: files are read on your computer and stay there.
+
+It runs [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD) itself,
+compiled to WebAssembly, so composition behaves as it does everywhere else. The
+picture is drawn by a small three.js renderer and only approximates usdview.
+
+## What it does
+
+- Shows the layer stack, strongest first, and all referenced layers. Click a
+  layer to see only what that layer says, as a hierarchy or as text. Mute it with
+  the eye.
+- Shows each property with the layer its value comes from, and every weaker opinion.
+- Draws meshes, basic shapes, curves, points, instances, skinned meshes and blend
+  shapes, with UsdPreviewSurface materials, UsdLux lights, cameras and animation.
+
+Files are never written. Variants and muting only change what is on screen.
+
+Not supported yet: editing, MaterialX, subdivision (the control cage is drawn),
+UDIMs beyond the first tile, NURBS, volumes, nested point instancers, and custom
+asset resolvers.
+
+## Opening scenes
+
+Browsers do not let a page follow a reference out of a single file. If a scene is
+spread over several files, open its folder, or open the file and choose the
+folder when asked. Chrome and Edge remember that folder. Paths from another
+machine, such as `X:/show/Shot/tree.usd`, are found if you opened a folder
+called `Shot`.
+
+`?url=` opens a scene from the web, if its server allows it (CORS).
+
+## Building
+
+Needs Node 24, git, Python 3, CMake 3.27 or newer, Ninja and Bash (Git Bash on Windows).
+
+```sh
+npm install
+npm run sdk    # compiles OpenUSD into .deps/, once
+npm run core   # compiles native/src
+npm run dev
+```
+
+`npm test` checks the core in Node. `npm run test:page` checks the page in
+Chrome, after `npm run build` and with `npm run preview` running.
+
+| Folder | Contents |
+|---|---|
+| `native/` | The C++ core: asset resolver, queries, and extraction of what to draw |
+| `src/core/` | The worker that runs the core, its client, and the shared types |
+| `src/files/` | Dialogs, drops, remembered folders, and looking up files by path |
+| `src/viewport/` | The three.js renderer |
+| `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
+| `tools/make_sample.py` | Writes the sample scene |
+
+OpenUSD is built without threads. Threads would need response headers that GitHub
+Pages cannot send.

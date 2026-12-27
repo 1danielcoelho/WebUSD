@@ -1,0 +1,16 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "Types": {
+                    "WebResolver": { "bases": ["ArDefaultResolver"] }
+                }
+            },
+            "LibraryPath": "",
+            "Name": "webusd",
+            "ResourcePath": ".",
+            "Root": ".",
+            "Type": "library"
+        }
+    ]
+}

@@ -1,0 +1,26 @@
+diff --git a/cmake/defaults/ProjectDefaults.cmake b/cmake/defaults/ProjectDefaults.cmake
+index f09dbeb..9b31393 100644
+--- a/cmake/defaults/ProjectDefaults.cmake
++++ b/cmake/defaults/ProjectDefaults.cmake
+@@ -28,7 +28,7 @@ if(APPLE)
+ endif()
+ 
+ if(EMSCRIPTEN)
+-    set(EMSCRIPTEN_COMPILE_FLAGS "-fexceptions")
++    set(EMSCRIPTEN_COMPILE_FLAGS "-fwasm-exceptions")
+     add_compile_options("SHELL:${EMSCRIPTEN_COMPILE_FLAGS}")
+     add_link_options("SHELL:${EMSCRIPTEN_COMPILE_FLAGS} -sALLOW_MEMORY_GROWTH=1")
+ endif()
+diff --git a/cmake/defaults/gccclangshareddefaults.cmake b/cmake/defaults/gccclangshareddefaults.cmake
+index 683d7b2..28a346c 100644
+--- a/cmake/defaults/gccclangshareddefaults.cmake
++++ b/cmake/defaults/gccclangshareddefaults.cmake
+@@ -38,7 +38,7 @@ endif()
+ # If using pthreads then tell the compiler.  This should automatically cause
+ # the linker to pull in the pthread library if necessary so we also clear
+ # PXR_THREAD_LIBS.
+-if(CMAKE_USE_PTHREADS_INIT)
++if(CMAKE_USE_PTHREADS_INIT AND NOT EMSCRIPTEN)
+     set(_PXR_GCC_CLANG_SHARED_CXX_FLAGS "${_PXR_GCC_CLANG_SHARED_CXX_FLAGS} -pthread")
+     set(PXR_THREAD_LIBS "")
+ endif()

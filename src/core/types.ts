@@ -1,0 +1,219 @@
+// Shapes of the data that the C++ core (native/src) hands to the page.
+
+export interface LayerNode {
+  id: string;
+  name: string;
+  anonymous?: boolean;
+  format?: string;
+  muted?: boolean;
+  missing?: boolean;
+  offset?: number;
+  scale?: number;
+  children: LayerNode[];
+}
+
+export interface Layers {
+  /** Session layer, then root layer, each with its sublayers, strongest first. */
+  stack: LayerNode[];
+  /** Layers brought in by references, payloads and clips. */
+  others: Omit<LayerNode, 'children'>[];
+  /** For each layer, the layers it names. */
+  uses: Record<string, string[]>;
+  mutedIds: string[];
+}
+
+export interface StageInfo {
+  root: string;
+  upAxis: 'Y' | 'Z';
+  metersPerUnit: number;
+  hasTime: boolean;
+  start: number;
+  end: number;
+  tcps: number;
+  fps: number;
+  defaultPrim: string;
+  errors: string[];
+}
+
+/** One row of the hierarchy: a composed prim, or a prim spec of one layer. */
+export interface PrimRow {
+  path: string;
+  name: string;
+  type: string;
+  spec: string;
+  kids: boolean;
+  inactive?: boolean;
+  unloaded?: boolean;
+  instance?: boolean;
+  reference?: boolean;
+  payload?: boolean;
+  variants?: boolean;
+  variant?: boolean;
+}
+
+export type MetaValue = string | { [key: string]: MetaValue };
+export interface Meta { key: string; value: MetaValue }
+
+export interface AttrInfo {
+  name: string;
+  type: string;
+  value?: string;
+  size?: number;
+  source?: 'fallback' | 'default' | 'samples' | 'clips' | 'spline' | 'none';
+  authored: boolean;
+  samples?: number;
+  layer?: string;
+  connections?: string[];
+  metadata?: Meta[];
+}
+export interface RelInfo { name: string; authored: boolean; targets: string[] }
+export interface Opinion { arc: string; layer: string; path: string }
+
+export interface PrimInfo {
+  path: string;
+  name: string;
+  type: string;
+  spec: string;
+  metadata: Meta[];
+  attrs: AttrInfo[];
+  rels: RelInfo[];
+  // Only for composed prims.
+  active?: boolean;
+  loaded?: boolean;
+  instance?: boolean;
+  proxy?: boolean;
+  kind?: string;
+  visible?: boolean;
+  purpose?: string;
+  apis?: string[];
+  variants?: { set: string; selection: string; options: string[] }[];
+  stack?: Opinion[];
+}
+
+export interface PropertyInfo {
+  name: string;
+  value?: string;
+  samples?: number;
+  times?: number[];
+  metadata: Meta[];
+  stack: { layer: string; path: string; value?: string; samples?: number; connection?: string }[];
+}
+
+export type Vec3 = [number, number, number];
+
+export interface LightInfo {
+  type: string;
+  color: Vec3;
+  intensity: number;
+  normalize: boolean;
+  radius?: number;
+  width?: number;
+  height?: number;
+  length?: number;
+  angle?: number;
+  cone?: number;
+  softness?: number;
+  poleAxis?: 'scene' | 'Y' | 'Z';
+  texture?: string;
+}
+export interface CameraInfo {
+  ortho: boolean;
+  fov: number;
+  aspect: number;
+  near: number;
+  far: number;
+  height: number;
+}
+export interface ShapeInfo {
+  type: string;
+  size?: number;
+  radius?: number;
+  height?: number;
+  width?: number;
+  length?: number;
+  axis?: 'X' | 'Y' | 'Z';
+}
+
+export interface SceneItem {
+  id: number;
+  path: string;
+  kind: 'mesh' | 'curves' | 'points' | 'shape' | 'light' | 'camera';
+  purpose: 'default' | 'render' | 'proxy' | 'guide';
+  visible: boolean;
+  moves: boolean;
+  deforms: boolean;
+  matrix: number[];
+  /** The point instancer that draws this item many times. */
+  instancer?: string;
+  /** Items with the same key share their buffers. */
+  geom?: string;
+  /** Material of the item itself, then one per face subset. */
+  materials?: string[];
+  doubleSided?: boolean;
+  color?: Vec3;
+  opacity?: number;
+  shape?: ShapeInfo;
+  light?: LightInfo;
+  camera?: CameraInfo;
+}
+export interface Scene {
+  items: SceneItem[];
+  unsupported: { path: string; type: string }[];
+}
+
+export interface Geometry {
+  id: number;
+  position?: Float32Array;
+  normal?: Float32Array;
+  color?: Float32Array;
+  index?: Uint32Array;
+  /** Triples: first index, index count, slot in `materials`. */
+  groups?: Uint32Array;
+  pointSize?: number;
+  uvNames?: string[];
+  uvs?: Float32Array[];
+  shape?: string;
+}
+
+export interface Frame {
+  moved: Int32Array;
+  visible: Uint8Array;
+  matrices: Float32Array;
+  geometries: Geometry[];
+  instances: { id: number; matrices: Float32Array }[];
+  dynamic: { id: number; light?: LightInfo; camera?: CameraInfo }[];
+}
+
+export interface TextureInput {
+  file: string;
+  output: string;
+  wrapS?: string;
+  wrapT?: string;
+  sourceColorSpace?: string;
+  scale?: number[];
+  bias?: number[];
+  fallback?: number[];
+  uv?: string;
+  /** Scale x, scale y, rotation in degrees, translation x, translation y. */
+  transform?: number[];
+}
+export interface MaterialInfo {
+  path: string;
+  shader: string;
+  inputs: Record<string, { value?: number | Vec3; texture?: TextureInput; primvar?: string }>;
+}
+
+export interface Diagnostic { level: 'warning' | 'error' | 'fatal'; text: string }
+
+/** Where the files of a scene come from. Paths in USD start with `mount`. */
+export type Source =
+  | { kind: 'folder'; mount: string; handle: FileSystemDirectoryHandle }
+  | { kind: 'files'; mount: string; files: [path: string, file: File][] }
+  | { kind: 'url'; mount: string; base: string };
+
+export interface OpenResult {
+  ok: boolean;
+  /** USD files that the scene names but that could not be found. */
+  missing: string[];
+  diagnostics: Diagnostic[];
+}

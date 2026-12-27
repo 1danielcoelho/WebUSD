@@ -1,0 +1,154 @@
+// The JavaScript interface of the core. The typed wrapper is src/core/worker.ts.
+#include "inspect.h"
+#include "scene.h"
+
+#include "pxr/base/plug/registry.h"
+#include "pxr/base/tf/diagnosticMgr.h"
+#include "pxr/base/work/threadLimits.h"
+#include "pxr/usd/ar/asset.h"
+#include "pxr/usd/ar/resolver.h"
+#include "pxr/usd/sdf/layer.h"
+#include "pxr/usd/usd/variantSets.h"
+#include "pxr/usd/usd/editContext.h"
+
+#include <emscripten/bind.h>
+
+using emscripten::val;
+
+UsdStageRefPtr gStage;
+
+namespace {
+
+/// Collects what USD would otherwise print, so the page can show it.
+class Diagnostics final : public TfDiagnosticMgr::Delegate {
+public:
+    void IssueError(const TfError& e) override { add("error", e.GetCommentary()); }
+    void IssueWarning(const TfWarning& w) override { add("warning", w.GetCommentary()); }
+    void IssueStatus(const TfStatus&) override {}
+    void IssueFatalError(const TfCallContext&, const std::string& m) override { add("fatal", m); }
+    void add(const char* level, const std::string& text) {
+        if (log.size() < 500) log.push_back({level, text});
+    }
+    std::vector<std::pair<std::string, std::string>> log;
+};
+Diagnostics gDiagnostics;
+
+/// Layers read while a stage is being opened. Opening takes several rounds, and
+/// this keeps each round from reading the same files again.
+std::vector<SdfLayerRefPtr> gKept;
+
+void init() {
+    ArSetPreferredResolver("WebResolver");
+    WorkSetConcurrencyLimit(1);
+    TfDiagnosticMgr::GetInstance().AddDelegate(&gDiagnostics);
+}
+
+std::string version() {
+    return std::to_string(PXR_MINOR_VERSION) + "." +
+           (PXR_PATCH_VERSION < 10 ? "0" : "") + std::to_string(PXR_PATCH_VERSION);
+}
+
+void closeStage() {
+    clearScene();
+    gStage.Reset();
+    gKept.clear();
+}
+
+/// Opens a stage as far as the files present allow. Returns the paths USD
+/// looked for in vain; the page adds those files and calls this again. The
+/// session layer and the muted layers carry over from one round to the next.
+std::string openStage(const std::string& path) {
+    clearScene();
+    takeMisses();
+    gDiagnostics.log.clear();
+    const SdfLayerRefPtr root = SdfLayer::FindOrOpen(path);
+    UsdStageRefPtr stage;
+    if (root && gStage) {
+        stage = UsdStage::Open(root, SdfLayerRefPtr(gStage->GetSessionLayer()), UsdStage::LoadAll);
+        stage->MuteAndUnmuteLayers(gStage->GetMutedLayers(), {});
+    } else if (root) {
+        stage = UsdStage::Open(root, UsdStage::LoadAll);
+    }
+    if (stage) {
+        gStage = stage;
+        gKept.clear();
+        for (const auto& l : stage->GetUsedLayers()) gKept.push_back(l);
+    } else {
+        gStage.Reset();
+    }
+    Json j;
+    j.beginObj().kv("ok", bool(stage));
+    j.key("misses").beginArr();
+    for (const auto& m : takeMisses()) j.val(m);
+    j.endArr().endObj();
+    return j.out;
+}
+
+/// Changes a variant in the session layer, which is never saved.
+bool setVariant(const std::string& path, const std::string& set, const std::string& name) {
+    UsdPrim p = gStage ? gStage->GetPrimAtPath(SdfPath(path)) : UsdPrim();
+    if (!p) return false;
+    UsdEditContext session(gStage, gStage->GetSessionLayer());
+    UsdVariantSet v = p.GetVariantSet(set);
+    return name.empty() ? v.ClearVariantSelection() : v.SetVariantSelection(name);
+}
+
+/// Bytes of any asset USD can open, including files inside a .usdz.
+val readAsset(const std::string& path) {
+    ArResolver& resolver = ArGetResolver();
+    const ArResolvedPath resolved = resolver.Resolve(path);
+    const auto asset = resolved ? resolver.OpenAsset(resolved) : nullptr;
+    const auto buffer = asset ? asset->GetBuffer() : nullptr;
+    if (!buffer) return val::null();
+    return val(emscripten::typed_memory_view(
+                   asset->GetSize(), reinterpret_cast<const uint8_t*>(buffer.get())))
+        .call<val>("slice");
+}
+
+std::string takeDiagnostics() {
+    Json j;
+    j.beginArr();
+    for (const auto& [level, text] : gDiagnostics.log)
+        j.beginObj().kv("level", level).kv("text", text).endObj();
+    j.endArr();
+    gDiagnostics.log.clear();
+    return j.out;
+}
+
+val misses() {
+    val out = val::array();
+    for (const auto& m : takeMisses()) out.call<void>("push", m);
+    return out;
+}
+
+}  // namespace
+
+EMSCRIPTEN_BINDINGS(webusd) {
+    using emscripten::function;
+    function("init", &init);
+    function("version", &version);
+    function("openStage", &openStage);
+    function("closeStage", &closeStage);
+    function("takeMisses", &misses);
+    function("takeDiagnostics", &takeDiagnostics);
+    function("readAsset", &readAsset);
+    function("setVariant", &setVariant);
+
+    function("stageInfo", &stageInfo);
+    function("layers", &layers);
+    function("setLayerMuted", &setLayerMuted);
+    function("layerText", &layerText);
+    function("primChildren", &primChildren);
+    function("findPrims", &findPrims);
+    function("primInfo", &primInfo);
+    function("propertyInfo", &propertyInfo);
+    function("primsTouchedBy", &primsTouchedBy);
+    function("primFromSpec", &primFromSpec);
+    function("specChildren", &specChildren);
+    function("specInfo", &specInfo);
+
+    function("buildScene", &buildScene);
+    function("geometry", &geometry);
+    function("evaluate", &evaluate);
+    function("materialInfo", &materialInfo);
+}
