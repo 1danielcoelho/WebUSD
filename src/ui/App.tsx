@@ -2,11 +2,13 @@ import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
   camera, cameras, choice, choose, createViewport, diagnostics, fileName, giveFolder, grid,
-  hasLights, layer, missing, missingTextures, notice, open, openSample, phase, plainMaterials, playing, progress,
+  hasLights, layer, layers, missing, missingTextures, notice, open, openSample, phase, plainMaterials, playing, progress,
   purposes, sceneLights, selected, setCamera, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  stepOut, target, time, togglePlay, unsupported, viewport, working,
+  stepOut, target, time, toast, togglePlay, unsupported, viewport, working,
 } from '../app';
+import { redo, undo } from '../edits';
 import * as intake from '../files/intake';
+import { save, unsaved } from '../saving';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
@@ -14,15 +16,20 @@ import { LayerRail } from './LayerRail';
 import { LayerText } from './LayerText';
 import { Dialog, Menu } from './Popups';
 import { PrimTree } from './PrimTree';
+import { LeaveDialog, SaveDialog } from './Save';
 
 const Check = ({ label, value, set }: { label: string; value: boolean; set: (on: boolean) => void }) => (
   <label class="check"><input type="checkbox" checked={value}
     onChange={(e) => set(e.currentTarget.checked)} />{label}</label>
 );
 
+/** "Set radius" as the end of "Undo: set radius". */
+const step = (label?: string) => label ? `: ${label[0].toLowerCase()}${label.slice(1)}` : '';
+
 function TopBar() {
   const issues = diagnostics.value.length + unsupported.value.length +
     missingTextures.value.length + plainMaterials.value.length;
+  const n = unsaved.value.length;
   const folder = target.value ? shortPath(target.value.root).slice(0, -fileName.value.length) : '';
   return (
     <header class="top">
@@ -30,6 +37,12 @@ function TopBar() {
         <button onClick={() => void open(intake.askForFile)}>Open file… <kbd>Ctrl O</kbd></button>
         <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>
         <button onClick={() => void openSample()}>Open the sample scene</button>
+        <hr />
+        <button disabled={!n} onClick={() => void save()}>Save changed layers… <kbd>Ctrl S</kbd></button>
+      </Menu>
+      <Menu label="Edit">
+        <button disabled={!layers.value?.undo} onClick={undo}>Undo{step(layers.value?.undo)} <kbd>Ctrl Z</kbd></button>
+        <button disabled={!layers.value?.redo} onClick={redo}>Redo{step(layers.value?.redo)} <kbd>Ctrl Y</kbd></button>
       </Menu>
       <Menu label="View">
         <Check label="Grid" value={grid.value} set={setGrid} />
@@ -50,6 +63,8 @@ function TopBar() {
         {fileName.value ? <><small>{folder}</small><strong class="file">{fileName.value}</strong></> : 'WebUSD'}
       </p>
       <div class="status">
+      {n > 0 && <button class="primary save" title={unsaved.value.map(shortPath).join('\n')}
+        onClick={() => void save()}>Save {n === 1 ? '1 layer' : `${n} layers`}</button>}
       {progress.value && <span class="progress" role="status">{progress.value}</span>}
       {issues > 0 && <Menu label={<><Icon name="warning" /> {issues} {issues === 1 ? 'note' : 'notes'}</>}>
         <ul class="issues">
@@ -90,6 +105,23 @@ function Banner() {
         : ''}. They are listed under the layers.</span>
       {source.kind !== 'url' &&
         <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>}
+    </div>
+  );
+}
+
+function Toast() {
+  const now = toast.value;
+  useEffect(() => {
+    if (!now) return;
+    const timer = setTimeout(() => { if (toast.value === now) toast.value = null; }, now.action ? 12000 : 5000);
+    return () => clearTimeout(timer);
+  }, [now]);
+  if (!now) return null;
+  return (
+    <div class="toast" role="status">
+      <span>{now.text}</span>
+      {now.action && <button onClick={() => { toast.value = null; now.action!.run(); }}>{now.action.label}</button>}
+      <button class="icon-button" aria-label="Dismiss" onClick={() => { toast.value = null; }}><Icon name="close" /></button>
     </div>
   );
 }
@@ -202,6 +234,18 @@ export function App() {
         e.preventDefault();
         field.select();
       }
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 's') {
+        e.preventDefault();
+        if (!document.querySelector('dialog[open]')) void save();
+      }
+      // Fields and dialogs have their own undo.
+      if (mod && (key === 'z' || key === 'y') && !(e.target as Element).closest('input, textarea, dialog')) {
+        e.preventDefault();
+        if (key === 'y' || e.shiftKey) redo();
+        else undo();
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if ((e.target as Element).closest('input, select, textarea, dialog')) return;
       const popup = document.querySelector('dialog[open], .menu[open], .context');
@@ -240,11 +284,14 @@ export function App() {
           </div>}
           {ready && layer.value && asText.value && <LayerText id={layer.value} />}
           <Welcome />
+          <Toast />
         </div>
         {ready && <Timeline />}
       </main>
       <SceneChoice />
       <Help />
+      <SaveDialog />
+      <LeaveDialog />
       {dragging.value && <div class="drop">Drop to open</div>}
     </div>
   );

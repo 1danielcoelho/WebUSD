@@ -18,6 +18,9 @@ const PATHS = {
   play: 'M4.5 2.8 13 8l-8.5 5.2Z',
   pause: 'M5 3v10M11 3v10',
   stack: 'M8 2 14.5 5.4 8 8.8 1.5 5.4ZM1.5 8.6 8 12l6.5-3.4',
+  pencil: 'm3 13 .8-3L10.6 3.200a1.300 1.300 0 0 1 2.200 2.200L6 12.200Z',
+  dot: 'M8 5.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5',
+  remove: 'M3 4.500h10M6.500 4.500V3h3v1.500M4.500 4.500l.6 8.500h5.800l.6-8.500',
   warning: 'M8 2 14.8 13.6H1.2ZM8 6.4v3.4M8 11.4v.4',
 } as const;
 export type IconName = keyof typeof PATHS;

@@ -7,6 +7,8 @@ export interface LayerNode {
   format?: string;
   muted?: boolean;
   missing?: boolean;
+  /** Inside of a .usdz, so it cannot be edited. */
+  locked?: boolean;
   offset?: number;
   scale?: number;
   children: LayerNode[];
@@ -20,6 +22,50 @@ export interface Layers {
   /** For each layer, the layers it names. */
   uses: Record<string, string[]>;
   mutedIds: string[];
+  /** The layer that edits of composed prims go to. */
+  target: string;
+  /** What can be undone and redone, or "". */
+  undo: string;
+  redo: string;
+  /** Layers with changes that are in no file yet. */
+  unsaved: string[];
+}
+
+/**
+ * A change to a layer. Without a layer, it is about the composed prim and goes
+ * to the edit target. Values are written like in a .usda file, but strings,
+ * tokens and asset paths go without quotes.
+ */
+export type Edit =
+  | { kind: 'value'; layer: string | null; prim: string; name: string; text: string; time: number }
+  /** Removes the key at a time, or the whole property without a time. */
+  | { kind: 'removeValue'; layer: string | null; prim: string; name: string; time?: number }
+  | { kind: 'metadata'; layer: string | null; prim: string; key: string; text: string }
+  | { kind: 'removeMetadata'; layer: string | null; prim: string; key: string }
+  | { kind: 'variant'; prim: string; set: string; name: string }
+  | { kind: 'removePrim'; layer: string; prim: string }
+  | { kind: 'undo' }
+  | { kind: 'redo' };
+
+export interface EditResult {
+  ok: boolean;
+  error?: string;
+  /** A stronger layer that sets the same thing, so that the edit has no effect. */
+  winner?: string;
+  /** The edit replaces this many keys, from this layer. */
+  hiddenSamples?: number;
+  hiddenIn?: string;
+}
+
+/** What to know about a layer before writing it to its file. */
+export interface SaveInfo {
+  id: string;
+  /** When the file was last changed, as of when it was read. */
+  modified?: number;
+  /** A text file, which USD writes in its own layout. */
+  text: boolean;
+  /** It has # comments, which USD drops. */
+  comments: boolean;
 }
 
 export interface StageInfo {
@@ -60,7 +106,14 @@ export interface Changes {
 }
 
 export type MetaValue = string | { [key: string]: MetaValue };
-export interface Meta { key: string; value: MetaValue }
+export interface Meta {
+  key: string;
+  value: MetaValue;
+  /** Set if the value can be edited. */
+  type?: 'bool' | 'string' | 'token' | 'double' | 'int';
+  /** Set in the layer that edits go to. */
+  own?: boolean;
+}
 
 export interface AttrInfo {
   name: string;
@@ -73,6 +126,11 @@ export interface AttrInfo {
   layer?: string;
   connections?: string[];
   metadata?: Meta[];
+  /** The values it can have, for tokens. */
+  options?: string[];
+  /** Set in the layer that edits go to, and whether with keys. */
+  own?: boolean;
+  keyed?: boolean;
 }
 export interface RelInfo { name: string; authored: boolean; targets: string[] }
 export interface Opinion { arc: string; layer: string; path: string }

@@ -5,8 +5,8 @@ import wasmUrl from '../../native/dist/webusd.wasm?url';
 import { reader, type ReadFile } from '../files/sources';
 import { ancestors } from './paths';
 import type {
-  Changes, Diagnostic, Frame, Geometry, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
-  PropertyInfo, Rows, Scene, Source, StageInfo,
+  Changes, Diagnostic, Edit, EditResult, Frame, Geometry, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
+  PropertyInfo, Rows, SaveInfo, Scene, Source, StageInfo,
 } from './types';
 
 /** The functions bound in native/src/main.cpp. Strings hold JSON. */
@@ -15,6 +15,7 @@ interface Core {
     mkdirTree(path: string): void;
     writeFile(path: string, data: Uint8Array): void;
     unlink(path: string): void;
+    readFile(path: string): Uint8Array<ArrayBuffer>;
   };
   getExceptionMessage(e: unknown): [string, string];
   init(): void;
@@ -25,7 +26,19 @@ interface Core {
   takeDiagnostics(): string;
   takeChanges(): string;
   readAsset(path: string): Uint8Array | null;
-  setVariant(prim: string, set: string, name: string): boolean;
+  setTarget(layer: string): void;
+  setValue(layer: string, prim: string, name: string, text: string, time: number, merge: boolean): string;
+  removeValue(layer: string, prim: string, name: string, time: number): string;
+  setMetadata(layer: string, prim: string, key: string, text: string): string;
+  removeMetadata(layer: string, prim: string, key: string): string;
+  setVariant(prim: string, set: string, name: string): string;
+  removePrim(layer: string, prim: string): string;
+  undo(): string;
+  redo(): string;
+  valueText(layer: string, prim: string, name: string, time: number): string;
+  timeSamples(layer: string, prim: string, name: string): string;
+  exportLayer(id: string): string;
+  markSaved(id: string): void;
   stageInfo(): string;
   layers(): string;
   setLayerMuted(id: string, muted: boolean): string;
@@ -66,6 +79,8 @@ let root = '';
 /** What became of every USD file asked for so far. */
 const tried = new Map<string, boolean>();
 let missing: string[] = [];
+/** When the files on disk were last changed, as of when they were read. */
+const modified = new Map<string, number>();
 
 /** Copies a file into the core's file system. False if there is no such file. */
 async function provide(path: string): Promise<boolean> {
@@ -75,6 +90,7 @@ async function provide(path: string): Promise<boolean> {
   if (blob) {
     core.FS.mkdirTree(dirname(full));
     core.FS.writeFile(full, new Uint8Array(await blob.arrayBuffer()));
+    if (blob instanceof File) modified.set(full, blob.lastModified);
   }
   tried.set(path, !!blob);
   return !!blob;
@@ -140,6 +156,22 @@ function search(layer: string | null, query: string) {
   return { paths, more, above: [...above].map((p): Rows[number] => [p, childrenOf(layer, p)]) };
 }
 
+// ---------------------------------------------------------------- editing
+
+function apply(e: Edit, merge: boolean): EditResult {
+  const layer = ('layer' in e && e.layer) || '';
+  switch (e.kind) {
+    case 'value': return JSON.parse(core.setValue(layer, e.prim, e.name, e.text, e.time, merge));
+    case 'removeValue': return JSON.parse(core.removeValue(layer, e.prim, e.name, e.time ?? NaN));
+    case 'metadata': return JSON.parse(core.setMetadata(layer, e.prim, e.key, e.text));
+    case 'removeMetadata': return JSON.parse(core.removeMetadata(layer, e.prim, e.key));
+    case 'variant': return JSON.parse(core.setVariant(e.prim, e.set, e.name));
+    case 'removePrim': return JSON.parse(core.removePrim(layer, e.prim));
+    case 'undo': return JSON.parse(core.undo());
+    case 'redo': return JSON.parse(core.redo());
+  }
+}
+
 // ---------------------------------------------------------------- calls
 
 const api = {
@@ -153,6 +185,7 @@ const api = {
       if (found) try { core.FS.unlink(full); } catch { /* already gone */ }
     }
     tried.clear();
+    modified.clear();
     read = reader(source);
     root = path;
     if (!(await provide(path))) return { ok: false, missing: [path], diagnostics: [] };
@@ -160,10 +193,41 @@ const api = {
     isOpen = result.ok;
     return result;
   },
-  setVariant(prim: string, set: string, name: string) {
+  /** Makes a change. With `merge`, undo takes it back along with the last one. */
+  async edit(e: Edit, merge: boolean): Promise<EditResult & { stage?: OpenResult }> {
     core.takeMisses();
-    core.setVariant(prim, set, name);
-    return complete();
+    const result = apply(e, merge);
+    return result.ok ? { ...result, stage: await complete() } : result;
+  },
+  setTarget: (layer: string) => core.setTarget(layer),
+  valueText: (layer: string | null, prim: string, name: string, time: number): string | null =>
+    JSON.parse(core.valueText(layer ?? '', prim, name, time)),
+  timeSamples: (layer: string, prim: string, name: string): { time: number; value: string; size?: number }[] =>
+    JSON.parse(core.timeSamples(layer, prim, name)),
+  saveInfo: (ids: string[]): SaveInfo[] => ids.map((id) => {
+    let source = '';
+    try {
+      const data = core.FS.readFile(id);
+      // The start of the file says if it is text.
+      if (data[0] === 35) source = new TextDecoder().decode(data);
+    } catch { /* never read from a file */ }
+    // Leave out strings, which may contain anything.
+    const code = source.replace(/"""[^]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|@[^@\n]*@/g, '').slice(1);
+    return { id, modified: modified.get(id), text: !!source, comments: code.includes('#') };
+  }),
+  /** A layer the way it goes into its file. */
+  exportLayer(id: string): Uint8Array<ArrayBuffer> {
+    const file = core.exportLayer(id);
+    if (!file) throw new Error(`USD could not write ${id}`);
+    const data = core.FS.readFile(file);
+    core.FS.unlink(file);
+    return data;
+  },
+  /** Tells that the exported layer is now in its file. */
+  markSaved(id: string, data: Uint8Array, time?: number) {
+    core.markSaved(id);
+    core.FS.writeFile(id, data);
+    if (time !== undefined) modified.set(id, time);
   },
   setLayerMuted(id: string, muted: boolean) {
     core.takeMisses();

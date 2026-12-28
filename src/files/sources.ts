@@ -4,19 +4,29 @@ import type { Source } from '../core/types';
 
 export type ReadFile = (path: string) => Promise<Blob | null>;
 
-export function reader(source: Source): ReadFile {
+/** Path below the source's mount, or null when it points somewhere else. */
+function below(source: Source, path: string): string[] | null {
   const mount = source.mount.toLowerCase();
+  if (path.toLowerCase().startsWith(mount + '/')) return path.slice(mount.length + 1).split('/');
+  // An absolute path from the machine that made the scene, such as
+  // /F:/projects/Shot/tree.usd. If the open folder is called "Shot", that
+  // is where the path leads.
+  const parts = path.split('/');
+  const at = parts.findLastIndex((p) => '/' + p.toLowerCase() === mount);
+  return at > 0 ? parts.slice(at + 1) : null;
+}
 
-  /** Path below the mount, or null when it points somewhere else. */
-  const inside = (path: string): string[] | null => {
-    if (path.toLowerCase().startsWith(mount + '/')) return path.slice(mount.length + 1).split('/');
-    // An absolute path from the machine that made the scene, such as
-    // /F:/projects/Shot/tree.usd. If the open folder is called "Shot", that
-    // is where the path leads.
-    const parts = path.split('/');
-    const at = parts.findLastIndex((p) => '/' + p.toLowerCase() === mount);
-    return at > 0 ? parts.slice(at + 1) : null;
-  };
+/** The file in an opened folder that a path stands for. */
+export async function fileHandle(source: Source, path: string): Promise<FileSystemFileHandle | null> {
+  const parts = source.kind === 'folder' ? below(source, path) : null;
+  if (source.kind !== 'folder' || !parts?.length) return null;
+  let dir = source.handle;
+  for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p);
+  return dir.getFileHandle(parts.at(-1)!);
+}
+
+export function reader(source: Source): ReadFile {
+  const inside = (path: string) => below(source, path);
 
   switch (source.kind) {
     case 'folder': {

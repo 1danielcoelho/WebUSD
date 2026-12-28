@@ -9,6 +9,7 @@ add_executable(webusd
     src/main.cpp
     src/resolver.cpp
     src/inspect.cpp
+    src/edit.cpp
     src/scene.cpp
     src/mesh.cpp
 )

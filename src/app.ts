@@ -13,6 +13,10 @@ export const progress = signal('');
 /** A message the user has to see. Shown until dismissed. */
 export const notice = signal<string | null>(null);
 export const target = signal<Target | null>(null);
+/** A short remark on what was just done. Goes away by itself. */
+export const toast = signal<{ text: string; action?: { label: string; run: () => void } } | null>(null);
+/** Set while the user decides if unsaved changes may be lost. */
+export const leaving = signal<((yes: boolean) => void) | null>(null);
 /** A folder with several scenes, waiting for the user to pick one. */
 export const choice = signal<Choice | null>(null);
 
@@ -112,7 +116,7 @@ async function run(action: () => Promise<void>) {
 
 let line: Promise<void> = Promise.resolve();
 /** Runs whatever replaces the scene, the layer or the hierarchy in sequence. */
-function inTurn(action: () => Promise<void>): Promise<void> {
+export function inTurn(action: () => Promise<void>): Promise<void> {
   working.value++;
   return (line = line.then(() => run(action)).finally(() => { working.value--; }));
 }
@@ -126,13 +130,23 @@ export const open = (from: () => Promise<Target | Choice | null>) => run(async (
     else notice.value = 'There are no USD files in there.';
     return;
   }
-  await inTurn(() => load(result));
+  await replaceScene(result);
 });
+
+/** Opens a scene in place of the current one, if its changes are not needed. */
+async function replaceScene(next: Target) {
+  if (layers.value?.unsaved.length) {
+    const yes = await new Promise<boolean>((decide) => { leaving.value = decide; });
+    leaving.value = null;
+    if (!yes) return;
+  }
+  await inTurn(() => load(next));
+}
 
 export const choose = (path: string) => {
   const from = choice.value!;
   choice.value = null;
-  void inTurn(() => load(intake.openChoice(from, path)));
+  void run(() => replaceScene(intake.openChoice(from, path)));
 };
 
 /** Asks for the folder around the open file, to find what it refers to. */
@@ -142,7 +156,7 @@ export const giveFolder = () => run(async () => {
   const result = await intake.pickFolderFor(file);
   if (result === 'outside')
     notice.value = `That folder does not contain ${file.name}. Pick the one it is in, or one further up.`;
-  else if (result) await inTurn(() => load(result));
+  else if (result) await replaceScene(result);
 });
 
 /** Geometry of a scene that was just opened, still coming in. */
@@ -154,7 +168,7 @@ async function load(next: Target) {
   batch(() => {
     phase.value = 'loading';
     progress.value = 'Loading layers';
-    notice.value = null;
+    notice.value = toast.value = null;
     playing.value = false;
     stage.value = null;
     layers.value = null;
@@ -222,10 +236,11 @@ function isUsed(all: Layers, id: string): boolean {
 let changing = false;
 
 /**
- * Changes the composition. The old picture and panels stay until everything is
+ * Changes the stage. The old picture and panels stay until everything is
  * ready for the new ones, and what did not change is never replaced.
+ * @param action makes the change. Without a result, there was none.
  */
-const change = (action: () => Promise<OpenResult>) => inTurn(async () => {
+export const change = (action: () => Promise<OpenResult | undefined>) => inTurn(async () => {
   playing.value = false;
   await arriving;
   changing = true;
@@ -233,6 +248,7 @@ const change = (action: () => Promise<OpenResult>) => inTurn(async () => {
   const at = time.value;
   try {
     const result = await action();
+    if (!result) return;
     const [info, all, scene, changes, still] = await Promise.all([usd.stageInfo(), usd.layers(),
       usd.scene(at), usd.changes(), selected.value ? usd.primInfo(selected.value, at) : null]);
     const id = layer.value && isUsed(all, layer.value) ? layer.value : null;
@@ -264,8 +280,6 @@ const change = (action: () => Promise<OpenResult>) => inTurn(async () => {
   }
   if (!Object.is(time.value, at)) void setTime(time.value);
 });
-export const setVariant = (prim: string, set: string, name: string) =>
-  change(() => usd.setVariant(prim, set, name));
 export const setMuted = (id: string, muted: boolean) =>
   change(() => usd.setLayerMuted(id, muted));
 

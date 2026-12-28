@@ -59,14 +59,15 @@ async function remember(entry: Recent) {
   }
 }
 
-async function allowed(handle: FileSystemHandle): Promise<boolean> {
+/** Asks the browser for access, unless it was already given. */
+export async function allowed(handle: FileSystemHandle, mode: 'read' | 'readwrite' = 'read'): Promise<boolean> {
   const h = handle as FileSystemHandle & {
     queryPermission(o: object): Promise<PermissionState>;
     requestPermission(o: object): Promise<PermissionState>;
   };
   try {
-    if ((await h.queryPermission({ mode: 'read' })) === 'granted') return true;
-    return (await h.requestPermission({ mode: 'read' })) === 'granted';
+    if ((await h.queryPermission({ mode })) === 'granted') return true;
+    return (await h.requestPermission({ mode })) === 'granted';
   } catch {
     return false;
   }

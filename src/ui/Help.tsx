@@ -14,8 +14,9 @@ function About() {
   return (
     <Dialog title="WebUSD" close={close}>
       <p>Opens USD scenes right in the browser and shows how they are put together:
-        layers, prims, properties, and which layer each value comes from.</p>
-      <p>Nothing is uploaded. Files are read on your computer and stay there.</p>
+        layers, prims, properties, and which layer each value comes from. Change them,
+        and save the layers back to your disk.</p>
+      <p>Nothing is uploaded. Your files stay on your computer, and are only changed when you save.</p>
       <dl class="fields">
         <div><dt>OpenUSD</dt><dd>{version.value}, compiled to WebAssembly</dd></div>
         <div><dt>3D view</dt><dd>three.js, an approximation of usdview</dd></div>
@@ -60,8 +61,15 @@ function Controls() {
           <Key on={['Ctrl F']}>Search</Key>
           <Key on={['Enter', 'Shift Enter']}>Next or previous match, while searching</Key>
         </Group>
+        <Group name="Editing">
+          <Key on={['Pencil']}>The layer that your edits go to. Click another one to change it</Key>
+          <Key on={['Drag a number']}>Change it. Shift for faster, Alt for finer</Key>
+          <Key on={['Click a value']}>Type a new one, then Enter. Esc cancels</Key>
+        </Group>
         <Group name="Anywhere">
           <Key on={['Ctrl O']}>Open a file</Key>
+          <Key on={['Ctrl S']}>Save the changed layers</Key>
+          <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo</Key>
           <Key on={['Esc']}>Deselect the prim, then the layer</Key>
           <Key on={['?']}>Show this list</Key>
         </Group>

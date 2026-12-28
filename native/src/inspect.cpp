@@ -1,6 +1,7 @@
 // Read-only queries about the stage, its layers, prims and properties.
 // Every function returns a JSON string.
 #include "inspect.h"
+#include "edit.h"
 
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -27,7 +28,9 @@
 #include "pxr/usd/usd/primCompositionQuery.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/relationship.h"
+#include "pxr/usd/usd/primDefinition.h"
 #include "pxr/usd/usd/resolveInfo.h"
+#include "pxr/usd/usd/schemaRegistry.h"
 #include "pxr/usd/usd/variantSets.h"
 #include "pxr/usd/usdGeom/imageable.h"
 #include "pxr/usd/usdGeom/metrics.h"
@@ -169,6 +172,7 @@ static void writeLayer(Json& j, const SdfLayerHandle& layer) {
                                       : TfGetBaseName(layer->GetIdentifier()));
     j.kv("anonymous", layer->IsAnonymous());
     j.kv("format", layer->GetFileFormat()->GetFormatId());
+    if (isLocked(layer)) j.kv("locked", true);
 }
 
 /// Sublayer `path` of `parent` as the identifier USD knows it by.
@@ -248,6 +252,7 @@ std::string layers() {
     j.key("mutedIds").beginArr();
     for (const auto& id : gStage->GetMutedLayers()) j.val(id);
     j.endArr();
+    writeEditState(j);
     j.endObj();
     return j.out;
 }
@@ -255,6 +260,7 @@ std::string layers() {
 std::string setLayerMuted(const std::string& id, bool muted) {
     if (muted) gStage->MuteLayer(id);
     else gStage->UnmuteLayer(id);
+    checkTarget();
     return "{}";
 }
 
@@ -526,12 +532,26 @@ static const char* sourceName(UsdResolveInfoSource s) {
     }
 }
 
+/// The type of a metadata value that setMetadata() can change, or "".
+static std::string editableType(const VtValue& v) {
+    if (v.IsHolding<bool>()) return "bool";
+    if (v.IsHolding<std::string>()) return "string";
+    if (v.IsHolding<TfToken>()) return "token";
+    if (v.IsHolding<double>() || v.IsHolding<float>()) return "double";
+    if (v.IsHolding<int>()) return "int";
+    return "";
+}
+
+/// @param own the spec that edits go to, to mark what is set in there.
 static void writeMetadata(Json& j, const UsdMetadataValueMap& data,
-                          const std::set<TfToken>& skip = {}) {
+                          const std::set<TfToken>& skip = {},
+                          const SdfSpecHandle& own = SdfSpecHandle()) {
     j.beginArr();
     for (const auto& [k, v] : data) {
         if (skip.count(k)) continue;
         j.beginObj().kv("key", k);
+        if (const std::string type = editableType(v); !type.empty()) j.kv("type", type);
+        if (own && own->HasField(k)) j.kv("own", true);
         j.key("value");
         writeValue(j, v);
         j.endObj();
@@ -542,6 +562,12 @@ static void writeMetadata(Json& j, const UsdMetadataValueMap& data,
 static void writePaths(Json& j, const SdfPathVector& paths) {
     j.beginArr();
     for (const auto& p : paths) j.val(p.GetString());
+    j.endArr();
+}
+
+static void writeOptions(Json& j, const VtTokenArray& tokens) {
+    j.key("options").beginArr();
+    for (const auto& t : tokens) j.val(t);
     j.endArr();
 }
 
@@ -572,7 +598,8 @@ std::string primInfo(const std::string& path, double t) {
                   {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier,
                    SdfFieldKeys->VariantSelection, SdfFieldKeys->VariantSetNames,
                    SdfFieldKeys->References, SdfFieldKeys->Payload,
-                   SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes});
+                   SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes},
+                  targetLayer()->GetObjectAtPath(p.GetPath()));
 
     j.key("variants").beginArr();
     UsdVariantSets sets = p.GetVariantSets();
@@ -603,6 +630,12 @@ std::string primInfo(const std::string& path, double t) {
                 break;
             }
         }
+        if (const auto own = targetLayer()->GetPropertyAtPath(a.GetPath())) {
+            j.kv("own", true);
+            if (own->HasField(SdfFieldKeys->TimeSamples)) j.kv("keyed", true);
+        }
+        VtTokenArray allowed;
+        if (a.GetMetadata(SdfFieldKeys->AllowedTokens, &allowed)) writeOptions(j, allowed);
         SdfPathVector connections;
         if (a.GetConnections(&connections) && !connections.empty()) {
             j.key("connections");
@@ -712,6 +745,7 @@ static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& pat
                 continue;
         }
         j.beginObj().kv("key", f);
+        if (const std::string type = editableType(v); !type.empty()) j.kv("type", type).kv("own", true);
         j.key("value");
         writeValue(j, v);
         j.endObj();
@@ -734,7 +768,13 @@ std::string specInfo(const std::string& id, const std::string& pathString) {
     for (const auto& a : p->GetAttributes()) {
         j.beginObj();
         j.kv("name", a->GetName()).kv("type", a->GetTypeName().GetAsToken());
-        j.kv("authored", true);
+        j.kv("authored", true).kv("own", true);
+        VtTokenArray allowed = a->GetAllowedTokens();
+        const auto* schema = UsdSchemaRegistry::GetInstance().FindConcretePrimDefinition(p->GetTypeName());
+        if (allowed.empty() && schema)
+            if (const auto known = schema->GetSchemaAttributeSpec(a->GetNameToken()))
+                allowed = known->GetAllowedTokens();
+        if (!allowed.empty()) writeOptions(j, allowed);
         if (a->HasDefaultValue()) {
             const VtValue v = a->GetDefaultValue();
             j.kv("value", preview(v));

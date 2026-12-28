@@ -1,41 +1,17 @@
 // Checks of the WebAssembly core in Node, without a browser: node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { before, test } from 'node:test';
-import createWebUSD from '../native/dist/webusd.js';
+import { load, open } from './load.mjs';
 
-const SAMPLE = join(dirname(fileURLToPath(import.meta.url)), '../public/sample');
 let usd;
-let rounds = 0;
-
-/** Opens a stage the way the page does: fetch what was missing, then retry. */
-function open(root) {
-  const tried = new Set();
-  const absent = [];
-  const add = (path) => {
-    tried.add(path);
-    const file = join(SAMPLE, path.replace(/^\/sample\//, ''));
-    if (!path.startsWith('/sample/') || !existsSync(file)) return absent.push(path), false;
-    usd.FS.mkdirTree(dirname(path));
-    usd.FS.writeFile(path, readFileSync(file));
-    return true;
-  };
-  add(root);
-  for (rounds = 1; ; ++rounds) {
-    const { ok, misses } = JSON.parse(usd.openStage(root));
-    const added = misses.filter((m) => /\.usd[acz]?$/.test(m) && !tried.has(m)).map(add);
-    if (!added.some(Boolean)) return { ok, absent };
-  }
-}
+let rounds;
 
 before(async () => {
-  usd = await createWebUSD();
-  usd.init();
-  const { ok, absent } = open('/sample/scene.usda');
-  assert.ok(ok);
-  assert.deepEqual(absent, []);
+  usd = await load();
+  const opened = open(usd, '/sample/scene.usda');
+  assert.ok(opened.ok);
+  assert.deepEqual(opened.absent, []);
+  rounds = opened.rounds;
 });
 
 test('loads the scene in as many rounds as it is deep', () => {
@@ -131,16 +107,19 @@ test('says which prims a variant changes', () => {
   assert.deepEqual(JSON.parse(usd.takeChanges()).resynced, []);
 });
 
-test('mutes the session layer, until it is needed again', () => {
+test('mutes the session layer', () => {
   const choice = () => JSON.parse(usd.primInfo('/World/CrateA', 1)).variants[0].selection;
   const session = JSON.parse(usd.layers()).stack[0].id;
-  assert.equal(choice(), 'metal');
-  usd.setLayerMuted(session, true);
+  usd.setTarget(session);
+  usd.setVariant('/World/CrateA', 'finish', 'wood');
   assert.equal(choice(), 'wood');
-  assert.ok(JSON.parse(usd.layers()).stack[0].muted);
-  usd.setVariant('/World/CrateA', 'finish', 'metal');
+  usd.setLayerMuted(session, true);
   assert.equal(choice(), 'metal');
-  assert.ok(!JSON.parse(usd.layers()).stack[0].muted);
+  const { stack, target } = JSON.parse(usd.layers());
+  assert.ok(stack[0].muted);
+  assert.equal(target, '/sample/scene.usda');
+  usd.setLayerMuted(session, false);
+  assert.equal(choice(), 'wood');
 });
 
 test('writes lists in layer metadata as text', () => {

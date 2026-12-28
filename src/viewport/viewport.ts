@@ -117,6 +117,11 @@ export class Viewport {
     this.invalidate();
   }
 
+  private turn(stage: StageInfo) {
+    this.root.rotation.x = stage.upAxis === 'Z' ? -Math.PI / 2 : 0;
+    this.root.updateMatrixWorld();
+  }
+
   private remove({ object }: Entry) {
     if (object instanceof THREE.DirectionalLight) object.target.removeFromParent();
     object?.removeFromParent();
@@ -129,8 +134,7 @@ export class Viewport {
   async load(scene: Scene, stage: StageInfo, time: number) {
     this.clear();
     const epoch = this.epoch;
-    this.root.rotation.x = stage.upAxis === 'Z' ? -Math.PI / 2 : 0;
-    this.root.updateMatrixWorld();
+    this.turn(stage);
     const materials = new Materials(time, () => {
       this.invalidate();
       this.options.onMaterials(materials);
@@ -221,6 +225,7 @@ export class Viewport {
     return () => {
       if (epoch !== this.epoch) return;
       const through = this.through?.item.path;
+      this.turn(stage);
       for (const e of this.entries) if (!kept.has(e)) this.remove(e);
       const used = new Set(geometries.values());
       for (const g of this.geometries.values()) if (!used.has(g)) g.dispose();

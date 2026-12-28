@@ -5,7 +5,9 @@ import {
   focusLayer, layer, layerColors, layerNames, layers, missing, nextLayer, selectRow, setMuted, shortPath, target,
 } from '../app';
 import type { LayerNode } from '../core/types';
+import { editedLayer, isLocal, setTarget } from '../edits';
 import { Icon } from './icons';
+import { Unsaved } from './Save';
 
 /**
  * Referenced layers as a tree: each sits below the first layer that names it.
@@ -55,6 +57,7 @@ function LayerTab({ node, depth, isRoot, folded = false }: {
           <span class="tab-name">{layerNames.value.get(node.id) ?? node.name}</span>
           {shifted && <span class="tag" title={`Time offset ${node.offset}, scale ${node.scale}`}>time</span>}
           {node.missing && <span class="tag bad">not found</span>}
+          <Unsaved id={node.id} />
         </button>
         {node.children.length > 0 &&
           <button class={`fold ${closed.value ? '' : 'open'}`}
@@ -67,10 +70,29 @@ function LayerTab({ node, depth, isRoot, folded = false }: {
             onClick={() => { if (!isRoot) void setMuted(node.id, !node.muted); }}>
             <Icon name={node.muted ? 'hidden' : 'eye'} />
           </button>}
+        <Pencil node={node} />
       </div>
       {!closed.value && node.children.map((c) => <LayerTab key={c.id} node={c} depth={depth + 1} />)}
     </>
   );
+}
+
+/** Marks the layer that edits go to, and picks another one. */
+function Pencil({ node }: { node: LayerNode }) {
+  const on = editedLayer.value === node.id;
+  const local = isLocal(node.id);
+  if (!local && !on) return <span class="pencil" />;
+  const why = node.locked ? 'Layers inside of a .usdz cannot be edited'
+    : node.missing || node.muted ? 'This layer is not in use'
+    : on ? 'Your edits go to this layer' : 'Send edits to this layer';
+  const off = !!(node.locked || node.missing || node.muted);
+  return <button class="pencil" aria-label={why} title={why} aria-pressed={on && !off} aria-disabled={off || on}
+    onClick={async () => {
+      if (off || on) return;
+      // A layer shown on its own gets the edits itself, so go to its neighbour.
+      if (layer.value) await focusLayer(null);
+      await setTarget(node.id);
+    }}><Icon name="pencil" /></button>;
 }
 
 export function LayerRail() {

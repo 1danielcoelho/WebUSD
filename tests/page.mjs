@@ -35,12 +35,33 @@ async function check(name, run) {
       const tab = [...document.querySelectorAll('.rail .tab')].find((t) => t.textContent.trim() === name);
       (tab.querySelector(part) ?? tab).click();
     }, name, part),
-    row: (path) => page.evaluate((path) =>
-      [...document.querySelectorAll('.row')].find((r) => r.title === path).click(), path),
+    row: async (path) => {
+      await page.waitForSelector(`.row[title="${path}"]`);
+      await page.$eval(`.row[title="${path}"]`, (r) => r.click());
+    },
     /** Waits until the property panel is about something. */
     about: (kind, title) => page.waitForFunction((kind, title) =>
       document.querySelector('.inspector .kind')?.textContent === kind &&
       document.querySelector('.inspector h1')?.textContent === title, { timeout: 20000 }, kind, title),
+    /** Types a new value into a number field, a text or a text field. */
+    type: async (label, text) => {
+      await (await page.waitForSelector(`.inspector [aria-label^="${label}"]`)).click();
+      await page.waitForFunction(() => document.activeElement?.matches('.number, textarea'));
+      await page.keyboard.down('Control');
+      await page.keyboard.press('a');
+      await page.keyboard.up('Control');
+      await page.keyboard.type(text);
+      await page.keyboard.press('Enter');
+    },
+    press: async (key) => {
+      await page.keyboard.down('Control');
+      await page.keyboard.press(key);
+      await page.keyboard.up('Control');
+    },
+    value: (label) => page.$eval(`.inspector [aria-label^="${label}"]`, (e) => e.value || e.textContent),
+    /** A file of the private folder, as text. */
+    file: (...path) => page.evaluate(async (path) =>
+      (await (await window.pickFile(...path)).getFile()).text(), path),
     /** Clicks the empty space at the bottom of a panel, with the mouse. */
     below: async (selector) => {
       const box = await (await page.$(selector)).boundingBox();
@@ -270,6 +291,145 @@ await Promise.all([
     await t.until(() => ![...document.querySelectorAll('.row')]
       .some((r) => r.querySelector('.row-type').textContent === 'Sphere'));
     assert.equal(await t.page.$eval('.variant select', (s) => s.value), 'metal');
+  }),
+  check('edit, undo and redirect', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    assert.match((await t.text('.goes-to'))[0], /Edits go to scene\.usda/);
+    await t.type('radius', '0.6');
+    await t.until(() => document.querySelector('.save'));
+    await t.ready();
+    assert.equal(await t.value('radius'), '0.6');
+    assert.equal((await t.text('.rail .tab:has(.unsaved)')).join(), 'scene.usda');
+    await t.press('z');
+    await t.until(() => !document.querySelector('.save'));
+    await t.until(() => document.querySelector('.inspector [aria-label="radius"]').value === '0.3');
+
+    // Dragging is one step, however many values it goes through.
+    const box = await (await t.page.$('.inspector [aria-label="radius"]')).boundingBox();
+    await t.page.mouse.move(box.x + 20, box.y + 8);
+    await t.page.mouse.down();
+    for (let i = 1; i <= 10; ++i) await t.page.mouse.move(box.x + 20 + i * 8, box.y + 8);
+    await t.page.mouse.up();
+    await t.until(() => document.querySelector('.save'));
+    await t.ready();
+    assert.ok(+(await t.value('radius')) > 0.35, await t.value('radius'));
+    await t.press('z');
+    await t.until(() => !document.querySelector('.save'));
+
+    // A weaker layer cannot change what a stronger one says.
+    await t.layer('animation.usda', '.pencil');
+    await t.until(() => /animation\.usda/.test(document.querySelector('.goes-to')?.textContent));
+    await t.type('primvars:displayColor:', '[(0, 1, 0)]');
+    await t.until(() => /scene\.usda is stronger/.test(document.querySelector('.toast')?.textContent));
+    assert.match(await t.value('primvars:displayColor:'), /0\.86/);
+    await t.click('Change it in scene.usda', '.toast');
+    await t.until(() => document.querySelector('.inspector [aria-label^="primvars:displayColor:"]').textContent === '[(0, 1, 0)]');
+    assert.equal((await t.text('.rail .tab:has(.unsaved)')).join(), 'scene.usda');
+
+    // A mistake stays in the field, to be corrected.
+    await t.type('primvars:displayColor:', '[(0, 1');
+    await t.until(() => /not a valid color3f/.test(document.querySelector('.text-field .error')?.textContent));
+    await t.page.keyboard.press('Escape');
+    await t.until(() => !document.querySelector('.text-field'));
+    // Two steps back lead to the original.
+    await t.press('z');
+    await t.until(() => !document.querySelector('.save'));
+  }),
+  check('edit one layer and its metadata', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    await t.layer('layout.usda');
+    await t.about('Selected layer', 'layout.usda');
+    await t.page.select('.inspector .add', 'documentation');
+    await t.until(() => document.querySelector('.inspector [aria-label^="documentation"]'));
+    await t.type('documentation', 'Where things stand');
+    await t.until(() => /Where things/.test(document.querySelector('.inspector [aria-label^="documentation"]')?.textContent));
+    await t.row('/World/Floor');
+    await t.about('Selected prim, only in layout.usda', 'Floor');
+    await (await t.page.$('.row.selected')).click({ button: 'right' });
+    await t.click('Remove from layout.usda', '.context');
+    await t.until(() => !document.querySelector('.row[title="/World/Floor"]'));
+    await t.press('z');
+    await t.until(() => document.querySelector('.row[title="/World/Floor"]'));
+    // The keys of an animation, one by one.
+    await t.layer('animation.usda');
+    await t.about('Selected layer', 'animation.usda');
+    await t.row('/World/Ball');
+    await t.about('Selected prim, only in animation.usda', 'Ball');
+    await t.click('49 keys', '.inspector');
+    await t.type('xformOp:translate at 5 2', '3');
+    await t.until(() => [...document.querySelectorAll('.rail .tab:has(.unsaved)')].map((e) => e.textContent.trim()).join() === 'animation.usda,layout.usda');
+  }),
+  check('save to disk', async (t) => {
+    await t.page.goto(URL_);
+    await t.folders();
+    await t.click('Open folder');
+    await t.ready();
+    const before = await t.file('layers', 'animation.usda');
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.type('radius', '0.6');
+    await t.until(() => document.querySelector('.save'));
+    await t.ready();
+    assert.doesNotMatch(await t.file('scene.usda'), /radius/);
+    await t.press('s');
+    await t.until(() => /on your disk/.test(document.querySelector('.dialog')?.textContent));
+    assert.deepEqual(await t.text('.save-list li'), ['scene.usda']);
+    await t.click('Overwrite', '.dialog');
+    await t.until(() => /Saved scene\.usda/.test(document.querySelector('.toast')?.textContent));
+    assert.deepEqual(await t.text('.save'), []);
+    assert.match(await t.file('scene.usda'), /^#usda 1\.0[^]*double radius = 0\.6/);
+    assert.equal(await t.file('layers', 'animation.usda'), before);
+    // Once agreed to, it just saves.
+    await t.type('radius', '0.7');
+    await t.until(() => document.querySelector('.save'));
+    await t.press('s');
+    await t.until(() => !document.querySelector('.save'));
+    assert.match(await t.file('scene.usda'), /double radius = 0\.7/);
+    // Unless another program got there first.
+    await t.page.evaluate(async () => {
+      const w = await (await window.pickFile('scene.usda')).createWritable();
+      await w.write('#usda 1.0\n# mine\n');
+      await w.close();
+    });
+    await t.type('radius', '0.8');
+    await t.until(() => document.querySelector('.save'));
+    await t.press('s');
+    await t.until(() => /Something else changed this file/.test(document.querySelector('.dialog')?.textContent));
+    assert.match(await t.file('scene.usda'), /# mine/);
+    await t.click('Cancel', '.dialog');
+    // Another scene would drop the change, so that has to be confirmed.
+    await t.click('Open the sample scene', '.top');
+    await t.until(() => /Discard/.test(document.querySelector('.dialog')?.textContent));
+    await t.click('Keep editing', '.dialog');
+    await t.until(() => !document.querySelector('.dialog'));
+    assert.equal(await t.value('radius'), '0.8');
+    await t.click('Open the sample scene', '.top');
+    await t.until(() => document.querySelector('.dialog'));
+    await t.click('Discard', '.dialog');
+    await t.until(() => /sample/.test(document.querySelector('.title')?.textContent) && !document.querySelector('.save'));
+    await t.ready();
+  }),
+  check('save as download', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    await t.page.evaluate(() => {
+      const make = URL.createObjectURL;
+      URL.createObjectURL = (b) => { void b.text().then((x) => { window.saved = x; }); return make.call(URL, b); };
+      HTMLAnchorElement.prototype.click = function () { window.savedAs = this.download; };
+    });
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.type('radius', '0.6');
+    await t.until(() => document.querySelector('.save'));
+    await t.press('s');
+    await t.until(() => document.querySelector('.dialog'));
+    await t.click('Download', '.dialog');
+    await t.until(() => window.savedAs === 'scene.usda' && /radius = 0\.6/.test(window.saved));
+    await t.until(() => !document.querySelector('.save'));
   }),
   check('playback', async (t) => {
     await t.page.goto(URL_ + '?url=sample/scene.usda');

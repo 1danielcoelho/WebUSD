@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, viewport } from '../app';
 import { ancestors } from '../core/paths';
 import type { PrimRow } from '../core/types';
+import { edit } from '../edits';
 import { Icon, primIcon } from './icons';
 import { ContextMenu } from './Popups';
 
@@ -151,6 +152,11 @@ export function PrimTree() {
           <hr />
           <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
           <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
+          <hr />
+          <button onClick={() => void edit({ kind: 'metadata', layer: id, prim: row.path, key: 'active',
+            text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
+          {id && !row.variant && <button onClick={() => void edit({ kind: 'removePrim', layer: id, prim: row.path })}>
+            Remove from {layerNames.value.get(id)}</button>}
         </>}
       </ContextMenu>}
     </section>
