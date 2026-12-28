@@ -1,5 +1,6 @@
 // The dialogs that stand between unsaved changes and the user's files.
-import { layerColors, leaving, shortPath } from '../app';
+import { layerColors, leaving, shortPath, target } from '../app';
+import { canUseFolders } from '../files/intake';
 import { canWrite, download, plan, saveToDisk, unsaved } from '../saving';
 import { Icon } from './icons';
 import { Dialog } from './Popups';
@@ -12,44 +13,40 @@ export function SaveDialog() {
   const now = plan.value;
   if (!now) return null;
   const close = () => { plan.value = null; };
-  const n = now.layers.length;
-  const files = n === 1 ? 'this file' : `these ${n} files`;
-  const comments = now.layers.some((l) => l.comments);
+  const { source } = target.value!;
   return (
-    <Dialog title={canWrite.value ? 'Change the USD files on your disk?' : 'Download the changed layers?'} close={close}>
+    <Dialog title={canWrite.value ? 'Change the USD files on disk?' : 'Download the changed layers?'} close={close}>
       {now.error && <p class="error" role="alert">{now.error}</p>}
-      <p>{canWrite.value ? `Saving overwrites ${files}. There is no undo for that, so keep a copy if you need the old version.`
-        : `This scene was not opened from a folder that the browser can write to, so you get ${files} as downloads.`}</p>
+      <p>{canWrite.value ? 'Saving overwrites the original files on disk, and cannot be undone.'
+        : source.kind === 'url' ? 'This scene comes from the web, so there are no files on disk to change. Do you want to download the modified layers instead?'
+        : canUseFolders ? 'These files were not opened from a folder, so the browser can’t change them on disk. Do you want to download the modified layers instead?'
+        : 'This browser doesn’t allow direct access to files on disk like Chrome or Edge. Do you want to download the modified layers instead?'}</p>
       <ul class="save-list">
         {now.layers.map((l) => <li key={l.id}>
           <LayerName id={l.id} />
-          {l.changedOnDisk && <small class="error">Something else changed this file after you opened it. Saving would lose that.</small>}
-          {l.comments && <small>Has # comments, which will be lost.</small>}
+          {l.changedOnDisk && <small class="error">This file was changed by another program since you opened it. Saving would lose that.</small>}
         </li>)}
       </ul>
-      {now.layers.some((l) => l.text) && <p class="note">USD writes text layers in its own layout
-        {comments ? ' and drops # comments' : ''}, so hand-made formatting changes.</p>}
       <div class="buttons">
         <button onClick={close}>Cancel</button>
-        {canWrite.value && <button onClick={() => void download()}>Download copies instead</button>}
+        {canWrite.value && <button onClick={() => void download()}>Download copies</button>}
         <button class="primary" onClick={() => void (canWrite.value ? saveToDisk() : download())}>
-          {canWrite.value ? `Overwrite ${n === 1 ? 'file' : `${n} files`}` : 'Download'}</button>
+          {canWrite.value ? 'Overwrite' : 'Download'}</button>
       </div>
-      {canWrite.value && <p class="note">The browser will ask as well. After that, saving this scene works without questions.</p>}
     </Dialog>
   );
 }
 
 export function LeaveDialog() {
-  const decide = leaving.value;
-  if (!decide) return null;
+  if (!leaving.value) return null;
+  const { decide, reloading } = leaving.value;
   return (
     <Dialog title="Discard your changes?" close={() => decide(false)}>
-      <p>Opening another scene loses what you changed in:</p>
+      <p>{reloading ? 'Reading the files again' : 'Opening another scene'} loses what you changed in:</p>
       <ul class="save-list">{unsaved.value.map((id) => <li key={id}><LayerName id={id} /></li>)}</ul>
       <div class="buttons">
         <button onClick={() => decide(false)}>Keep editing</button>
-        <button class="primary" onClick={() => decide(true)}>Discard and open</button>
+        <button class="primary" onClick={() => decide(true)}>Discard and {reloading ? 'reload' : 'open'}</button>
       </div>
     </Dialog>
   );

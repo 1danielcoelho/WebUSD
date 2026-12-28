@@ -1,12 +1,13 @@
 // Puts changed layers into files: over the originals on disk where the browser
 // can, or as downloads.
 import { computed, signal } from '@preact/signals';
-import { inTurn, layers, target, toast } from './app';
+import { inTurn, layers, say, shortPath, target } from './app';
 import { usd } from './core/client';
 import type { SaveInfo } from './core/types';
 import { allowed } from './files/intake';
 import type { Target } from './files/intake';
 import { fileHandle } from './files/sources';
+import { zip } from './files/zip';
 
 export const unsaved = computed(() => layers.value?.unsaved ?? []);
 
@@ -46,7 +47,7 @@ export async function save() {
   (document.activeElement as HTMLElement | null)?.blur();
   await inTurn(async () => {
     if (!unsaved.value.length) {
-      if (target.value) toast.value = { text: 'There is nothing to save.' };
+      if (target.value) say('There is nothing to save.');
       return;
     }
     const next = await lookAt(unsaved.value);
@@ -87,7 +88,7 @@ async function write(from: SavePlan) {
       await usd.markSaved(id, data, (await handle.getFile()).lastModified);
       done.push(id);
     }
-    toast.value = { text: `Saved ${names(done)}.` };
+    say(`Saved ${names(done)}.`);
   } catch (e) {
     const failed = from.layers[done.length].id;
     plan.value = {
@@ -98,20 +99,22 @@ async function write(from: SavePlan) {
   layers.value = await usd.layers();
 }
 
+/** Hands out the changed layers: one as it is, several as a .zip with their folders. */
 export async function download() {
   const ids = plan.value!.layers.map((l) => l.id);
   plan.value = null;
   await inTurn(async () => {
-    for (const id of ids) {
-      const data = await usd.exportLayer(id);
-      const url = URL.createObjectURL(new Blob([data]));
-      const a = Object.assign(document.createElement('a'), { href: url, download: id.split('/').at(-1)! });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      await usd.markSaved(id, data);
-    }
+    const files = await Promise.all(ids.map(async (id) =>
+      ({ path: shortPath(id).replace(/^\//, ''), data: await usd.exportLayer(id) })));
+    const scene = target.value!.root.split('/').at(-1)!.replace(/\.\w+$/, '');
+    const [blob, name] = files.length === 1 ? [new Blob([files[0].data]), ids[0].split('/').at(-1)!]
+      : [await zip(files), `${scene}-changed-layers.zip`];
+    const url = URL.createObjectURL(blob);
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    for (let i = 0; i < ids.length; ++i) await usd.markSaved(ids[i], files[i].data);
     layers.value = await usd.layers();
-    toast.value = { text: `Downloaded ${names(ids)}.` };
+    say(`Downloaded ${ids.length === 1 ? name : `${ids.length} layers as ${name}`}.`);
   });
 }
 

@@ -31,6 +31,18 @@ const ACCENT = 0xffc24d;
 const isDrawable = (o?: THREE.Object3D): o is Drawable =>
   o instanceof THREE.Mesh || o instanceof THREE.LineSegments || o instanceof THREE.Points;
 
+const CAMERA = 0x8ea6c4;
+const lines = (...points: number[][]) => new THREE.BufferGeometry()
+  .setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3));
+const corners = (z: number) => [[-1, -1, z], [1, -1, z], [1, 1, z], [-1, 1, z]];
+const ring = (p: number[][]) => p.flatMap((a, i) => [a, p[(i + 1) % p.length]]);
+/** A triangle that shows which side of a camera is up. */
+const UP = ring([[-0.4, 1.1, -1], [0.4, 1.1, -1], [0, 1.6, -1]]);
+// What a camera sees: up to one unit away, and one unit to each side.
+const PERSPECTIVE = lines(...ring(corners(-1)), ...corners(-1).flatMap((p) => [[0, 0, 0], p]), ...UP);
+const PARALLEL = lines(...ring(corners(0)), ...ring(corners(-1)),
+  ...corners(0).flatMap(([x, y]) => [[x, y, 0], [x, y, -1]]), ...UP);
+
 export class Viewport {
   materials: Materials | null = null;
 
@@ -52,6 +64,7 @@ export class Viewport {
   });
   private grid: THREE.GridHelper | null = null;
   private showGrid = true;
+  private showFrustums = true;
   private through: Entry | null = null;
   private headlight = new THREE.DirectionalLight(0xffffff, 2);
   private studio: THREE.Texture;
@@ -147,7 +160,7 @@ export class Viewport {
       ? ['default', 'render'] : ['default', 'proxy']);
     this.entries = scene.items.map((item) => ({ item }));
 
-    for (const entry of this.entries) if (entry.item.kind === 'light') this.addLight(entry);
+    for (const entry of this.entries) this.addUnshaped(entry);
     this.updateLighting(stage);
 
     // One item per set of buffers fetches them; the others share.
@@ -182,8 +195,10 @@ export class Viewport {
    * Gets ready to show the scene after a change to the stage. Everything that
    * did not change is kept. The picture stays as it is until the returned
    * function is called, and is complete right after.
+   * @param reread whether textures have to be read again as well.
    */
-  async prepare(scene: Scene, stage: StageInfo, time: number, changes: Changes): Promise<() => void> {
+  async prepare(scene: Scene, stage: StageInfo, time: number, changes: Changes,
+    reread = false): Promise<() => void> {
     const epoch = this.epoch;
     const materials = this.materials!;
     const dirty = (p: string) =>
@@ -195,7 +210,7 @@ export class Viewport {
       JSON.stringify({ ...i, id: 0, matrix: 0, visible: 0, moves: 0, deforms: 0, camera: 0 });
     const place = (i: SceneItem) => `${i.path}|${i.instancer ?? ''}`;
     const old = new Map(this.entries.map((e) => [place(e.item), e]));
-    const releaseMaterials = materials.forget(dirty);
+    const releaseMaterials = materials.forget(dirty, reread);
 
     const kept = new Set<Entry>();
     const geometries = new Map<string, THREE.BufferGeometry>();
@@ -233,7 +248,7 @@ export class Viewport {
       this.entries = entries;
       this.geometries = geometries;
       for (const e of entries) {
-        if (e.item.kind === 'light' && !e.object) this.addLight(e);
+        if (!e.object && !e.item.geom) this.addUnshaped(e);
         else if (e.object) {
           e.object.userData.entry = e;
           if (!e.item.instancer && !(e.object instanceof THREE.DirectionalLight))
@@ -246,6 +261,7 @@ export class Viewport {
         this.through = entries.find((e) => e.item.path === through) ?? null;
         if (!this.through) this.options.onLeaveCamera();
       }
+      if (reread) this.domeKey = '';
       this.updateLighting(stage);
       this.apply(frame);
       this.refresh();
@@ -281,6 +297,48 @@ export class Viewport {
     entry.object = object;
     entry.material = object.material;
     return object;
+  }
+
+  /** Adds what is not made of geometry: lights and cameras. */
+  private addUnshaped(entry: Entry) {
+    if (entry.item.kind === 'light') this.addLight(entry);
+    if (entry.item.kind !== 'camera') return;
+    entry.object = new THREE.LineSegments(PERSPECTIVE,
+      new THREE.LineBasicMaterial({ transparent: true, toneMapped: false }));
+    entry.object.matrixAutoUpdate = false;
+    entry.object.userData.entry = entry;
+    this.root.add(entry.object);
+  }
+
+  /** Puts a frustum at each camera, of a size that suits the scene. */
+  private placeCameras() {
+    const depth = 0.08 * (this.bounds.isEmpty() ? 10 : this.bounds.getSize(new THREE.Vector3()).length());
+    const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3();
+    for (const entry of this.entries) {
+      const { item: { camera, matrix, path }, object } = entry;
+      if (!camera || !(object instanceof THREE.LineSegments)) continue;
+      const high = camera.ortho ? camera.height / 2 : depth * Math.tan(camera.fov * Math.PI / 360);
+      const m = object.matrix.fromArray(matrix);
+      const at = new THREE.Vector3().setFromMatrixPosition(m);
+      m.extractBasis(x, y, z);
+      m.makeBasis(x.setLength(high * camera.aspect), y.setLength(high), z.setLength(depth)).setPosition(at);
+      object.matrixWorldNeedsUpdate = true;
+      object.geometry = camera.ortho ? PARALLEL : PERSPECTIVE;
+      const material = object.material as THREE.LineBasicMaterial;
+      const chosen = !!this.selected && isUnder(path, this.selected);
+      material.color.set(chosen ? ACCENT : CAMERA);
+      const kept = chosen || this.isKept(path);
+      material.opacity = kept ? 1 : 0.2;
+      object.userData.ghost = !kept;
+      this.show(entry);
+    }
+  }
+
+  setFrustumsVisible(on: boolean) {
+    this.showFrustums = on;
+    this.placeCameras();
+    this.updateSelection();
+    this.invalidate();
   }
 
   // -------------------------------------------------------------- lights
@@ -430,6 +488,7 @@ export class Viewport {
       if (camera) entry.item.camera = camera;
     }
     this.aimSuns();
+    this.placeCameras();
     this.updateSelection();
     if (this.through) this.lookThrough(this.through);
     this.invalidate();
@@ -438,8 +497,11 @@ export class Viewport {
   // -------------------------------------------------------------- what is shown
 
   private show(entry: Entry) {
-    if (entry.object && entry.item.kind !== 'light')
-      entry.object.visible = entry.item.visible && this.purposes.has(entry.item.purpose);
+    const { object, item } = entry;
+    if (object && item.kind !== 'light')
+      object.visible = item.visible && this.purposes.has(item.purpose) &&
+        // Looking through a camera, its frustum would only frame the view.
+        (item.kind !== 'camera' || (this.showFrustums && this.through?.item.path !== item.path));
   }
 
   /** Recomputes everything that depends on the set of visible things. */
@@ -448,6 +510,7 @@ export class Viewport {
     this.setGrid(this.bounds.isEmpty() ? 1 : this.bounds.getSize(new THREE.Vector3()).length());
     this.aimSuns();
     this.applyGhosts();
+    this.placeCameras();
     this.updateSelection();
     this.invalidate();
   }
@@ -480,6 +543,7 @@ export class Viewport {
   setGhosts(keep: Set<string> | null) {
     this.ghosted = keep;
     this.applyGhosts();
+    this.placeCameras();
     this.invalidate();
   }
   private isKept(path: string) {
@@ -501,12 +565,16 @@ export class Viewport {
 
   select(path: string | null) {
     this.selected = path;
+    this.placeCameras();
     this.updateSelection();
     this.invalidate();
   }
   private updateSelection() {
     const box = this.selected && this.selected !== '/' ? this.boxOf(this.selected) : null;
-    this.selection.visible = !!box && !box.isEmpty();
+    // A frustum shows by its colour that it is selected.
+    const isFrustum = this.entries.some(({ item, object }) =>
+      item.kind === 'camera' && item.path === this.selected && object?.visible);
+    this.selection.visible = !!box && !box.isEmpty() && !isFrustum;
     if (box) this.selection.box.copy(box);
   }
 
@@ -517,7 +585,9 @@ export class Viewport {
     for (const { item, object } of this.entries) {
       const under = (p?: string) => p === path || p?.startsWith(path + '/');
       if (path !== null && !under(item.path) && !under(item.instancer)) continue;
-      if (isDrawable(object)) {
+      const isCamera = item.kind === 'camera';
+      if (isCamera && path === null) continue;
+      if (isDrawable(object) && (object.visible || !isCamera)) {
         if (!object.visible) continue;
         if (object instanceof THREE.InstancedMesh) {
           if (!object.count) continue;
@@ -572,6 +642,8 @@ export class Viewport {
     if (path === null) return this.leaveCamera();
     this.through = this.entries.find((e) => e.item.path === path) ?? null;
     if (this.through) this.lookThrough(this.through);
+    this.placeCameras();
+    this.updateSelection();
     this.invalidate();
   }
 
@@ -589,6 +661,8 @@ export class Viewport {
   private leaveCamera() {
     if (!this.through) return;
     this.through = null;
+    this.placeCameras();
+    this.updateSelection();
     // Orbit around the middle of the scene's depth, straight ahead.
     const ahead = this.camera.getWorldDirection(new THREE.Vector3());
     const center = this.bounds.getCenter(new THREE.Vector3());

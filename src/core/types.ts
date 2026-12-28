@@ -42,7 +42,7 @@ export type Edit =
   | { kind: 'removeValue'; layer: string | null; prim: string; name: string; time?: number }
   | { kind: 'metadata'; layer: string | null; prim: string; key: string; text: string }
   | { kind: 'removeMetadata'; layer: string | null; prim: string; key: string }
-  | { kind: 'variant'; prim: string; set: string; name: string }
+  | { kind: 'variant'; layer: string | null; prim: string; set: string; name: string }
   | { kind: 'removePrim'; layer: string; prim: string }
   | { kind: 'undo' }
   | { kind: 'redo' };
@@ -62,10 +62,6 @@ export interface SaveInfo {
   id: string;
   /** When the file was last changed, as of when it was read. */
   modified?: number;
-  /** A text file, which USD writes in its own layout. */
-  text: boolean;
-  /** It has # comments, which USD drops. */
-  comments: boolean;
 }
 
 export interface StageInfo {
@@ -106,9 +102,26 @@ export interface Changes {
 }
 
 export type MetaValue = string | { [key: string]: MetaValue };
+/** One entry of a list edit. References and payloads have more than a text. */
+export interface ListItem {
+  text?: string;
+  asset?: string;
+  /** The layer that the asset path leads to, if it is loaded. */
+  layer?: string;
+  path?: string;
+  offset?: number;
+  scale?: number;
+}
+/** What a layer does to a list, such as "prepend" these items. */
+export type ListEdit = { op: string; items: ListItem[] }[];
+
 export interface Meta {
   key: string;
-  value: MetaValue;
+  value?: MetaValue;
+  /** In place of a value. */
+  list?: ListEdit;
+  /** The strongest layer that sets it, in the composed scene. */
+  layer?: string;
   /** Set if the value can be edited. */
   type?: 'bool' | 'string' | 'token' | 'double' | 'int';
   /** Set in the layer that edits go to. */
@@ -132,7 +145,7 @@ export interface AttrInfo {
   own?: boolean;
   keyed?: boolean;
 }
-export interface RelInfo { name: string; authored: boolean; targets: string[] }
+export interface RelInfo { name: string; authored: boolean; layer?: string; targets: string[] }
 export interface Opinion { arc: string; layer: string; path: string }
 
 export interface PrimInfo {
@@ -140,9 +153,13 @@ export interface PrimInfo {
   name: string;
   type: string;
   spec: string;
+  /** Why edits to this cannot go to the target layer. */
+  locked?: string;
   metadata: Meta[];
   attrs: AttrInfo[];
   rels: RelInfo[];
+  /** In a layer, those that it selects or defines. */
+  variants?: { set: string; selection: string; options: string[] }[];
   // Only for composed prims.
   active?: boolean;
   loaded?: boolean;
@@ -152,7 +169,6 @@ export interface PrimInfo {
   visible?: boolean;
   purpose?: string;
   apis?: string[];
-  variants?: { set: string; selection: string; options: string[] }[];
   stack?: Opinion[];
 }
 
@@ -162,7 +178,7 @@ export interface PropertyInfo {
   samples?: number;
   times?: number[];
   metadata: Meta[];
-  stack: { layer: string; path: string; value?: string; samples?: number; connection?: string }[];
+  stack: { layer: string; path: string; value?: string; samples?: number; list?: ListEdit }[];
 }
 
 export type Vec3 = [number, number, number];

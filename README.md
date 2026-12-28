@@ -22,15 +22,23 @@ volumes, nested point instancers, and custom asset resolvers.
 
 ## Editing
 
-The pencil in the layer list marks the layer that edits go to. A layer that is
-shown on its own gets the edits itself. Attribute values, keys, metadata, variants
-and whether a prim is active can be changed, with undo. If a stronger layer hides
-an edit, the page says so.
+The pencil in the layer list marks the layer that edits go to, whichever layer you
+are looking at. It can be any layer, also a referenced one. With *Options > Always send
+edits to the selected layer*, it follows along. Attribute values, keys, metadata,
+variants and whether a prim is active can be changed. If a stronger layer hides an
+edit, the page says so.
+
+Undo works for whatever changes a layer, because it is recorded inside of USD (see
+`native/src/history.h`).
 
 Nothing is written until you save. In Chrome and Edge, a scene opened from a file or
 folder is then saved in place, each layer in the format it has. The page asks first,
 and warns if a file was changed by something else in the meantime. Elsewhere,
-changed layers are downloaded. USD drops `#` comments from the text files it writes.
+changed layers are downloaded, several of them as a .zip. USD drops `#` comments from
+the text files it writes.
+
+*File > Reload from disk* picks up what other programs changed, and keeps the
+selection and the view. The console lists what USD complains about and what was edited.
 
 ## Opening scenes
 
@@ -58,12 +66,13 @@ Chrome, after `npm run build` and with `npm run preview` running.
 
 | Folder | Contents |
 |---|---|
-| `native/` | The C++ core: asset resolver, queries, edits with undo, and extraction of what to draw |
+| `native/` | The C++ core: asset resolver, queries, edits, undo, and extraction of what to draw |
 | `src/core/` | The worker that runs the core, its client, and the shared types |
 | `src/files/` | Dialogs, drops, remembered folders, and looking up files by path |
 | `src/viewport/` | The three.js renderer |
 | `src/hierarchy.ts` | The rows of the hierarchy panel, folding and search |
 | `src/edits.ts`, `src/saving.ts` | Changing layers, and putting them into files |
+| `src/log.ts` | What the console lists |
 | `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
 | `tools/make_sample.py` | Writes the sample scene |
 

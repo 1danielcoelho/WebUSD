@@ -33,12 +33,12 @@ export function ValueEditor(props: EditorProps) {
     if (r.error) toast.value = { text: r.error };
   });
   if (options?.length) return (
-    <select class="choice-field" aria-label={label} value={value} onChange={(e) => send(e.currentTarget.value)}>
+    <select class="field choice" aria-label={label} value={value} onChange={(e) => send(e.currentTarget.value)}>
       {[...new Set([value, ...options])].map((o) => <option key={o} value={o}>{o || 'not set'}</option>)}
     </select>
   );
   if (type === 'bool' && value) return (
-    <label class="bool-field"><input type="checkbox" aria-label={label} checked={value === 'true'}
+    <label class="bool"><input type="checkbox" aria-label={label} checked={value === 'true'}
       onChange={(e) => send(String(e.currentTarget.checked))} />{value}</label>
   );
   const numbers = numbersIn(value);
@@ -52,11 +52,11 @@ export function ValueEditor(props: EditorProps) {
         write={(n) => write(i, n)} commit={commit} />))}</div>;
   }
   const color = /^color[34]/.test(type) && (size ?? 1) === 1 && numbers.length >= 3;
-  return <>
+  return <div class="with-swatch">
     {color && <ColorField numbers={numbers} label={label}
       write={(rgb) => edit(wrap(`(${[...rgb, ...numbers.slice(3)].join(', ')})`, type))} />}
     <TextField {...props} edit={edit} />
-  </>;
+  </div>;
 }
 const wrap = (text: string, type: string) => type.endsWith('[]') ? `[${text}]` : text;
 
@@ -140,7 +140,7 @@ function NumberField({ value, integer, label, write, commit }: {
       draft.value = String(round((Number(draft.value ?? value) || 0) + by));
     }
   };
-  return <input ref={input} class="number" type="text" inputMode="decimal" spellcheck={false} aria-label={label}
+  return <input ref={input} class="field number" type="text" inputMode="decimal" spellcheck={false} aria-label={label}
     title={String(value)} value={text} onPointerDown={drag} onFocus={() => { focused.value = true; }}
     onInput={(e) => { draft.value = e.currentTarget.value; }} onKeyDown={onKey} onBlur={() => { focused.value = false; void finish(); }} />;
 }
@@ -171,6 +171,7 @@ function TextField({ value, type, size, label, edit, commit, load }: EditorProps
   const error = useSignal('');
   const box = useRef<HTMLTextAreaElement>(null);
   const before = useRef('');
+  const sending = useRef(false);
   const open = async () => {
     const text = load ? await load() : value;
     if (text === null) {
@@ -189,13 +190,16 @@ function TextField({ value, type, size, label, edit, commit, load }: EditorProps
     el.style.height = `${Math.min(el.scrollHeight + 2, 240)}px`;
   });
   if (!editing) return (
-    <button class={`value text-value ${value ? '' : 'none'}`} aria-label={`${label}: ${value || 'not set'}`}
-      title="Click to edit" onClick={() => void open()}>{value || 'not set'}<Items size={size} /></button>
+    <button class={`value field ${value ? '' : 'none'}`} aria-label={`${label}: ${value || 'not set'}`}
+      title={value ? `${value}\nClick to edit` : 'Click to edit'} onClick={() => void open()}>
+      <span>{value || 'not set'}<Items size={size} /></span></button>
   );
   const finish = async () => {
-    if (draft.value === null) return;
+    // Leaving the field while a change is under way must not make it twice.
+    if (draft.value === null || sending.current) return;
     if (draft.value !== before.current) {
-      const r = await commit(edit(draft.value));
+      sending.current = true;
+      const r = await commit(edit(draft.value)).finally(() => { sending.current = false; });
       if (!r.ok) {
         error.value = r.error || 'USD did not accept this.';
         return;
@@ -205,7 +209,7 @@ function TextField({ value, type, size, label, edit, commit, load }: EditorProps
   };
   return (
     <span class="text-field">
-      <textarea ref={box} rows={1} spellcheck={type === 'string'} aria-label={label} aria-invalid={!!error.value}
+      <textarea class="field" ref={box} rows={1} spellcheck={type === 'string'} aria-label={label} aria-invalid={!!error.value}
         value={draft.value!} onInput={(e) => { draft.value = e.currentTarget.value; error.value = ''; }}
         onBlur={() => void finish()}
         onKeyDown={(e) => {

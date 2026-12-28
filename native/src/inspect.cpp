@@ -105,7 +105,9 @@ struct PreviewVisitor {
                 all.push_back(TfStringify(o.GetOffset()) + " × " + TfStringify(o.GetScale()));
             return "[" + TfStringJoin(all, ", ") + "]";
         }
-        return TfStringify(v);
+        const std::string text = TfStringify(v);
+        // Types without a text form print as their address.
+        return text.rfind("<'", 0) == 0 ? "(" + v.GetTypeName() + ")" : text;
     }
     template <class T> std::string operator()(const T& x) const {
         return (*this)(VtValue(x));
@@ -120,7 +122,16 @@ std::string preview(const VtValue& value, size_t maxItems) {
 
 /// Writes a value: dictionaries become objects, everything else a preview.
 static void writeValue(Json& j, const VtValue& v) {
-    if (v.IsHolding<VtDictionary>()) {
+    if (v.IsHolding<SdfVariantSelectionMap>()) {
+        j.beginObj();
+        for (const auto& [set, name] : v.UncheckedGet<SdfVariantSelectionMap>()) j.kv(set, name);
+        j.endObj();
+    } else if (v.IsHolding<SdfRelocates>()) {
+        j.beginObj();
+        for (const auto& [from, to] : v.UncheckedGet<SdfRelocates>())
+            j.kv(from.GetString(), to.GetString());
+        j.endObj();
+    } else if (v.IsHolding<VtDictionary>()) {
         j.beginObj();
         for (const auto& [k, x] : v.UncheckedGet<VtDictionary>()) {
             j.key(k);
@@ -130,6 +141,62 @@ static void writeValue(Json& j, const VtValue& v) {
     } else {
         j.val(preview(v));
     }
+}
+
+static std::string subLayerId(const SdfLayerHandle& parent, const std::string& path);
+
+static void writeListItem(Json& j, const std::string& s, const SdfLayerHandle&) { j.kv("text", s); }
+static void writeListItem(Json& j, const TfToken& t, const SdfLayerHandle&) { j.kv("text", t); }
+static void writeListItem(Json& j, const SdfPath& p, const SdfLayerHandle&) {
+    j.kv("path", p.GetString());
+}
+/// References and payloads.
+template <class Arc> static void writeListItem(Json& j, const Arc& a, const SdfLayerHandle& in) {
+    if (!a.GetAssetPath().empty()) {
+        j.kv("asset", a.GetAssetPath());
+        const std::string id = in ? subLayerId(in, a.GetAssetPath()) : std::string();
+        if (!id.empty() && SdfLayer::Find(id)) j.kv("layer", id);
+    }
+    if (!a.GetPrimPath().IsEmpty()) j.kv("path", a.GetPrimPath().GetString());
+    const SdfLayerOffset& o = a.GetLayerOffset();
+    if (o.GetOffset() != 0) j.kv("offset", o.GetOffset());
+    if (o.GetScale() != 1) j.kv("scale", o.GetScale());
+}
+
+/// Writes the parts of a list edit, such as "prepend", each with its items.
+/// Returns false if the value is something else.
+/// @param in the layer that has the value, to find the layers it refers to.
+template <class List>
+static bool writeListAs(Json& j, const VtValue& v, const SdfLayerHandle& in) {
+    if (!v.IsHolding<List>()) return false;
+    const List& list = v.UncheckedGet<List>();
+    j.key("list").beginArr();
+    auto part = [&](const char* op, const auto& items, bool always = false) {
+        if (items.empty() && !always) return;
+        j.beginObj().kv("op", op).key("items").beginArr();
+        for (const auto& i : items) {
+            j.beginObj();
+            writeListItem(j, i, in);
+            j.endObj();
+        }
+        j.endArr().endObj();
+    };
+    if (list.IsExplicit()) {
+        part("explicit", list.GetExplicitItems(), true);
+    } else {
+        part("delete", list.GetDeletedItems());
+        part("add", list.GetAddedItems());
+        part("prepend", list.GetPrependedItems());
+        part("append", list.GetAppendedItems());
+        part("reorder", list.GetOrderedItems());
+    }
+    j.endArr();
+    return true;
+}
+static bool writeList(Json& j, const VtValue& v, const SdfLayerHandle& in) {
+    return writeListAs<SdfReferenceListOp>(j, v, in) || writeListAs<SdfPayloadListOp>(j, v, in) ||
+           writeListAs<SdfPathListOp>(j, v, in) || writeListAs<SdfTokenListOp>(j, v, in) ||
+           writeListAs<SdfStringListOp>(j, v, in);
 }
 
 static std::string assetString(const VtValue& v) {
@@ -542,8 +609,10 @@ static std::string editableType(const VtValue& v) {
     return "";
 }
 
+/// @param specs the opinions on the object, strongest first.
 /// @param own the spec that edits go to, to mark what is set in there.
-static void writeMetadata(Json& j, const UsdMetadataValueMap& data,
+template <class Specs>
+static void writeMetadata(Json& j, const UsdMetadataValueMap& data, const Specs& specs,
                           const std::set<TfToken>& skip = {},
                           const SdfSpecHandle& own = SdfSpecHandle()) {
     j.beginArr();
@@ -552,8 +621,13 @@ static void writeMetadata(Json& j, const UsdMetadataValueMap& data,
         j.beginObj().kv("key", k);
         if (const std::string type = editableType(v); !type.empty()) j.kv("type", type);
         if (own && own->HasField(k)) j.kv("own", true);
-        j.key("value");
-        writeValue(j, v);
+        SdfLayerHandle from;
+        for (const auto& s : specs) if (s && s->HasField(k)) { from = s->GetLayer(); break; }
+        if (from) j.kv("layer", from->GetIdentifier());
+        if (!writeList(j, v, from)) {
+            j.key("value");
+            writeValue(j, v);
+        }
         j.endObj();
     }
     j.endArr();
@@ -571,12 +645,28 @@ static void writeOptions(Json& j, const VtTokenArray& tokens) {
     j.endArr();
 }
 
+/// Why edits to a prim cannot go to the target layer, or "".
+static std::string lockOf(const UsdPrim& p, UsdEditTarget* target) {
+    const std::string why = editTargetFor(p, target);
+    if (!why.empty() || !p.IsPseudoRoot()) return why;
+    const SdfLayerHandle layer = targetLayer();
+    return layer == gStage->GetRootLayer() || layer == gStage->GetSessionLayer() ? "" :
+        "Metadata of the stage can only be set in its root layer.";
+}
+
 std::string primInfo(const std::string& path, double t) {
     const UsdTimeCode time = toTime(t);
     Json j;
     UsdPrim p = gStage->GetPrimAtPath(SdfPath(path));
     if (!p) return "null";
+    UsdEditTarget target;
+    const std::string locked = lockOf(p, &target);
+    const SdfPath ownPath = target.IsValid() ? target.MapToSpecPath(p.GetPath()) : SdfPath();
+    auto ownSpec = [&](const SdfPath& at) {
+        return ownPath.IsEmpty() ? SdfSpecHandle() : target.GetLayer()->GetObjectAtPath(at);
+    };
     j.beginObj();
+    if (!locked.empty()) j.kv("locked", locked);
     j.kv("path", p.GetPath().GetString()).kv("name", p.GetName());
     j.kv("type", p.GetTypeName());
     j.kv("spec", TfEnum::GetDisplayName(p.GetSpecifier()));
@@ -594,12 +684,15 @@ std::string primInfo(const std::string& path, double t) {
     j.endArr();
 
     j.key("metadata");
-    writeMetadata(j, p.GetAllMetadata(),
+    SdfPrimSpecHandleVector specs = p.GetPrimStack();
+    if (p.IsPseudoRoot())
+        specs = {gStage->GetSessionLayer()->GetPseudoRoot(), gStage->GetRootLayer()->GetPseudoRoot()};
+    writeMetadata(j, p.GetAllMetadata(), specs,
                   {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier,
                    SdfFieldKeys->VariantSelection, SdfFieldKeys->VariantSetNames,
                    SdfFieldKeys->References, SdfFieldKeys->Payload,
                    SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes},
-                  targetLayer()->GetObjectAtPath(p.GetPath()));
+                  ownSpec(ownPath));
 
     j.key("variants").beginArr();
     UsdVariantSets sets = p.GetVariantSets();
@@ -630,7 +723,7 @@ std::string primInfo(const std::string& path, double t) {
                 break;
             }
         }
-        if (const auto own = targetLayer()->GetPropertyAtPath(a.GetPath())) {
+        if (const auto own = ownSpec(ownPath.AppendProperty(a.GetName()))) {
             j.kv("own", true);
             if (own->HasField(SdfFieldKeys->TimeSamples)) j.kv("keyed", true);
         }
@@ -650,6 +743,11 @@ std::string primInfo(const std::string& path, double t) {
         SdfPathVector targets;
         r.GetTargets(&targets);
         j.beginObj().kv("name", r.GetName()).kv("authored", r.IsAuthored());
+        for (const auto& spec : r.GetPropertyStack()) {
+            if (!spec->HasField(SdfFieldKeys->TargetPaths)) continue;
+            j.kv("layer", spec->GetLayer()->GetIdentifier());
+            break;
+        }
         j.key("targets");
         writePaths(j, targets);
         j.endObj();
@@ -702,7 +800,7 @@ std::string propertyInfo(const std::string& primPath, const std::string& name, d
         j.endArr();
     }
     j.key("metadata");
-    writeMetadata(j, prop.GetAllMetadata(), {SdfFieldKeys->Default, SdfFieldKeys->TimeSamples});
+    writeMetadata(j, prop.GetAllMetadata(), prop.GetPropertyStack(time), {SdfFieldKeys->Default, SdfFieldKeys->TimeSamples});
     j.key("stack").beginArr();
     for (const auto& spec : prop.GetPropertyStack(time)) {
         j.beginObj();
@@ -711,11 +809,8 @@ std::string propertyInfo(const std::string& primPath, const std::string& name, d
         const size_t n = spec->GetLayer()->GetNumTimeSamplesForPath(spec->GetPath());
         if (n) j.kv("samples", n);
         if (spec->HasDefaultValue()) j.kv("value", preview(spec->GetDefaultValue()));
-        if (auto rel = TfDynamic_cast<SdfRelationshipSpecHandle>(spec)) {
-            j.kv("value", TfStringify(rel->GetField(SdfFieldKeys->TargetPaths)));
-        } else if (spec->HasField(SdfFieldKeys->ConnectionPaths)) {
-            j.kv("connection", TfStringify(spec->GetField(SdfFieldKeys->ConnectionPaths)));
-        }
+        for (const TfToken& f : {SdfFieldKeys->TargetPaths, SdfFieldKeys->ConnectionPaths})
+            if (spec->HasField(f)) writeList(j, spec->GetField(f), spec->GetLayer());
         j.endObj();
     }
     j.endArr();
@@ -726,7 +821,8 @@ std::string propertyInfo(const std::string& primPath, const std::string& name, d
 // ---------------------------------------------------------------- single layer
 
 /// Writes the fields authored on a spec, leaving out the structural ones.
-static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& path,
+/// @param own whether edits go to this layer.
+static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& path, bool own,
                         const std::set<TfToken>& skip) {
     static const std::set<TfToken> structural = {
         SdfChildrenKeys->PrimChildren, SdfChildrenKeys->PropertyChildren,
@@ -745,30 +841,78 @@ static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& pat
                 continue;
         }
         j.beginObj().kv("key", f);
-        if (const std::string type = editableType(v); !type.empty()) j.kv("type", type).kv("own", true);
-        j.key("value");
-        writeValue(j, v);
+        if (const std::string type = editableType(v); !type.empty()) {
+            j.kv("type", type);
+            if (own) j.kv("own", true);
+        }
+        if (!writeList(j, v, layer)) {
+            j.key("value");
+            writeValue(j, v);
+        }
         j.endObj();
     }
     j.endArr();
 }
 
-std::string specInfo(const std::string& id, const std::string& pathString) {
+/// The variants that a prim spec selects, and those there are to choose from: in
+/// the spec itself, or in what its composed prim gets from elsewhere.
+static void writeSpecVariants(Json& j, const SdfPrimSpecHandle& spec, const UsdPrim& prim) {
+    const SdfVariantSelectionProxy selected = spec->GetVariantSelections();
+    std::map<std::string, std::set<std::string>> sets;
+    for (const auto& entry : selected) sets[entry.first];
+    for (const auto& entry : spec->GetVariantSets()) {
+        const SdfVariantSetSpecHandle set = entry.second;
+        for (const auto& v : set->GetVariants()) sets[set->GetName()].insert(v->GetName());
+    }
+    j.key("variants").beginArr();
+    for (auto& [name, options] : sets) {
+        if (prim && options.empty())
+            for (const auto& o : prim.GetVariantSet(name).GetVariantNames()) options.insert(o);
+        const auto at = selected.find(name);
+        const std::string selection = at == selected.end() ? std::string() : std::string(at->second);
+        if (!selection.empty()) options.insert(selection);
+        j.beginObj().kv("set", name).kv("selection", selection);
+        j.key("options").beginArr();
+        for (const auto& o : options) j.val(o);
+        j.endArr().endObj();
+    }
+    j.endArr();
+}
+
+/// @param primPath the composed prim that the spec was selected through, or "".
+/// If edits go to another layer, they are about that prim.
+std::string specInfo(const std::string& id, const std::string& pathString,
+                     const std::string& primPath) {
     SdfLayerHandle layer = SdfLayer::Find(id);
     const SdfPath path(pathString);
     SdfPrimSpecHandle p = layer ? layer->GetPrimAtPath(path) : SdfPrimSpecHandle();
     if (!p) return "null";
+    const bool own = layer == targetLayer();
+    const UsdPrim prim = primPath.empty() ? UsdPrim() : gStage->GetPrimAtPath(SdfPath(primPath));
+    std::string locked;
+    if (!own) {
+        UsdEditTarget target;
+        const std::string name = targetLayer()->GetDisplayName();
+        locked = path.IsAbsoluteRootPath()
+                     ? "Edits go to " + name + ", not to this layer."
+                 : !prim ? "This is not part of the composed scene, so edits cannot go to " + name + "."
+                         : lockOf(prim, &target);
+    }
     Json j;
     j.beginObj();
+    if (!locked.empty()) j.kv("locked", locked);
     j.kv("path", pathString).kv("name", p->GetName()).kv("type", p->GetTypeName());
     j.kv("spec", TfEnum::GetDisplayName(p->GetSpecifier()));
     j.key("metadata");
-    writeFields(j, layer, path, {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier});
+    writeFields(j, layer, path, own,
+                {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier, SdfFieldKeys->VariantSelection});
+    if (!path.IsAbsoluteRootPath()) writeSpecVariants(j, p, prim);
     j.key("attrs").beginArr();
     for (const auto& a : p->GetAttributes()) {
         j.beginObj();
         j.kv("name", a->GetName()).kv("type", a->GetTypeName().GetAsToken());
-        j.kv("authored", true).kv("own", true);
+        j.kv("authored", true);
+        if (own) j.kv("own", true);
         VtTokenArray allowed = a->GetAllowedTokens();
         const auto* schema = UsdSchemaRegistry::GetInstance().FindConcretePrimDefinition(p->GetTypeName());
         if (allowed.empty() && schema)
@@ -787,7 +931,7 @@ std::string specInfo(const std::string& id, const std::string& pathString) {
             j.endArr();
         }
         j.key("metadata");
-        writeFields(j, layer, a->GetPath(),
+        writeFields(j, layer, a->GetPath(), own,
                     {SdfFieldKeys->TypeName, SdfFieldKeys->Default, SdfFieldKeys->ConnectionPaths});
         j.endObj();
     }

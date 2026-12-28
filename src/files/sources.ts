@@ -25,7 +25,8 @@ export async function fileHandle(source: Source, path: string): Promise<FileSyst
   return dir.getFileHandle(parts.at(-1)!);
 }
 
-export function reader(source: Source): ReadFile {
+/** @param fresh asks the server again instead of using what the browser kept. */
+export function reader(source: Source, fresh = false): ReadFile {
   const inside = (path: string) => below(source, path);
 
   switch (source.kind) {
@@ -63,7 +64,8 @@ export function reader(source: Source): ReadFile {
         const parts = inside(path);
         if (!parts) return null;
         try {
-          const res = await fetch(source.base + parts.map(encodeURIComponent).join('/'));
+          const res = await fetch(source.base + parts.map(encodeURIComponent).join('/'),
+            { cache: fresh ? 'no-cache' : 'default' });
           // Some servers answer with their start page instead of a 404.
           if (!res.ok || res.headers.get('content-type')?.startsWith('text/html')) return null;
           return await res.blob();

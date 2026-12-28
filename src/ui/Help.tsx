@@ -49,23 +49,6 @@ function Controls() {
           <Key on={['A']}>Frame everything</Key>
           <Key on={['Space']}>Play or pause</Key>
         </Group>
-        <Group name="Layers">
-          <Key on={['Click']}>Show only what that layer authors</Key>
-          <Key on={['Click empty space']}>Back to the composed scene</Key>
-        </Group>
-        <Group name="Hierarchy">
-          <Key on={['Double click']}>Fold or unfold</Key>
-          <Key on={['Right click']}>Expand all, collapse all and more</Key>
-          <Key on={['Click empty space']}>Select the layer instead of a prim</Key>
-          <Key on={['↑', '↓', '←', '→']}>Move, fold and unfold</Key>
-          <Key on={['Ctrl F']}>Search</Key>
-          <Key on={['Enter', 'Shift Enter']}>Next or previous match, while searching</Key>
-        </Group>
-        <Group name="Editing">
-          <Key on={['Pencil']}>The layer that your edits go to. Click another one to change it</Key>
-          <Key on={['Drag a number']}>Change it. Shift for faster, Alt for finer</Key>
-          <Key on={['Click a value']}>Type a new one, then Enter. Esc cancels</Key>
-        </Group>
         <Group name="Anywhere">
           <Key on={['Ctrl O']}>Open a file</Key>
           <Key on={['Ctrl S']}>Save the changed layers</Key>

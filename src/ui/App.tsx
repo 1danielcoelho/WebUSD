@@ -1,14 +1,15 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
-  camera, cameras, choice, choose, createViewport, diagnostics, fileName, giveFolder, grid,
-  hasLights, layer, layers, missing, missingTextures, notice, open, openSample, phase, plainMaterials, playing, progress,
-  purposes, sceneLights, selected, setCamera, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  stepOut, target, time, toast, togglePlay, unsupported, viewport, working,
+  camera, cameras, canReload, choice, choose, createViewport, fileName, frustums, giveFolder, grid,
+  hasLights, layer, layers, missing, notice, open, openSample, phase, playing, progress,
+  purposes, reload, sceneLights, selected, setCamera, setFrustums, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
+  stepOut, target, targetFollows, time, toast, togglePlay, viewport, working,
 } from '../app';
-import { redo, undo } from '../edits';
+import { redo, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
 import { save, unsaved } from '../saving';
+import { Console, ConsoleButton } from './Console';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
@@ -27,8 +28,6 @@ const Check = ({ label, value, set }: { label: string; value: boolean; set: (on:
 const step = (label?: string) => label ? `: ${label[0].toLowerCase()}${label.slice(1)}` : '';
 
 function TopBar() {
-  const issues = diagnostics.value.length + unsupported.value.length +
-    missingTextures.value.length + plainMaterials.value.length;
   const n = unsaved.value.length;
   const folder = target.value ? shortPath(target.value.root).slice(0, -fileName.value.length) : '';
   return (
@@ -38,6 +37,9 @@ function TopBar() {
         <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>
         <button onClick={() => void openSample()}>Open the sample scene</button>
         <hr />
+        <button disabled={!canReload.value || phase.value !== 'ready'} onClick={() => void reload()}
+          title={target.value && !canReload.value ? 'This browser cannot read the files again. Open them once more instead.' : undefined}>
+          {target.value?.source.kind === 'url' ? 'Reload' : 'Reload from disk'}</button>
         <button disabled={!n} onClick={() => void save()}>Save changed layers… <kbd>Ctrl S</kbd></button>
       </Menu>
       <Menu label="Edit">
@@ -46,6 +48,7 @@ function TopBar() {
       </Menu>
       <Menu label="View">
         <Check label="Grid" value={grid.value} set={setGrid} />
+        <Check label="Cameras" value={frustums.value} set={setFrustums} />
         <Check label="Lights of the scene" value={sceneLights.value && hasLights.value} set={setSceneLights} />
         <hr />
         {(['render', 'proxy', 'guide'] as const).map((p) => (
@@ -54,6 +57,9 @@ function TopBar() {
         <hr />
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
         <button onClick={() => viewport.frame(null)}>Frame everything <kbd>A</kbd></button>
+      </Menu>
+      <Menu label="Options">
+        <Check label="Always send edits to the selected layer" value={targetFollows.value} set={setTargetFollows} />
       </Menu>
       <Menu label="Help">
         <button onClick={() => { help.value = 'controls'; }}>Controls… <kbd>?</kbd></button>
@@ -66,14 +72,7 @@ function TopBar() {
       {n > 0 && <button class="primary save" title={unsaved.value.map(shortPath).join('\n')}
         onClick={() => void save()}>Save {n === 1 ? '1 layer' : `${n} layers`}</button>}
       {progress.value && <span class="progress" role="status">{progress.value}</span>}
-      {issues > 0 && <Menu label={<><Icon name="warning" /> {issues} {issues === 1 ? 'note' : 'notes'}</>}>
-        <ul class="issues">
-          {missingTextures.value.map((f) => <li key={f}><b>Texture not found</b>{shortPath(f)}</li>)}
-          {plainMaterials.value.map((m) => <li key={m}><b>Drawn in grey: no UsdPreviewSurface</b>{m}</li>)}
-          {unsupported.value.map((u) => <li key={u.path}><b>Not drawn: {u.type}</b>{u.path}</li>)}
-          {diagnostics.value.map((d, i) => <li key={i}><b>USD {d.level}</b>{d.text}</li>)}
-        </ul>
-      </Menu>}
+      <ConsoleButton />
       </div>
     </header>
   );
@@ -288,6 +287,7 @@ export function App() {
         </div>
         {ready && <Timeline />}
       </main>
+      <Console />
       <SceneChoice />
       <Help />
       <SaveDialog />

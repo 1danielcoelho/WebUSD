@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, viewport } from '../app';
 import { ancestors } from '../core/paths';
 import type { PrimRow } from '../core/types';
-import { edit } from '../edits';
+import { edit, editedLayer, placeOf } from '../edits';
 import { Icon, primIcon } from './icons';
 import { ContextMenu } from './Popups';
 
@@ -103,6 +103,7 @@ export function PrimTree() {
   const first = Math.max(0, Math.floor(scroll.value / ROW) - 8);
   const last = Math.min(lines.length, first + Math.ceil(height.value / ROW) + 16);
   const row = menu.value?.row;
+  const place = row && placeOf(id, row.path, selected.value);
   return (
     <section class="tree-panel" aria-label="Hierarchy">
       <label class="search">
@@ -153,9 +154,9 @@ export function PrimTree() {
           <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
           <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
           <hr />
-          <button onClick={() => void edit({ kind: 'metadata', layer: id, prim: row.path, key: 'active',
+          <button disabled={!place} onClick={() => void edit({ kind: 'metadata', ...place!, key: 'active',
             text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
-          {id && !row.variant && <button onClick={() => void edit({ kind: 'removePrim', layer: id, prim: row.path })}>
+          {id && id === editedLayer.value && !row.variant && <button onClick={() => void edit({ kind: 'removePrim', layer: id, prim: row.path })}>
             Remove from {layerNames.value.get(id)}</button>}
         </>}
       </ContextMenu>}

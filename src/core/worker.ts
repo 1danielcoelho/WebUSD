@@ -22,16 +22,18 @@ interface Core {
   version(): string;
   openStage(path: string): string;
   closeStage(): void;
+  releaseLayers(): void;
+  canRead(path: string): boolean;
   takeMisses(): string[];
   takeDiagnostics(): string;
   takeChanges(): string;
   readAsset(path: string): Uint8Array | null;
   setTarget(layer: string): void;
-  setValue(layer: string, prim: string, name: string, text: string, time: number, merge: boolean): string;
+  setValue(layer: string, prim: string, name: string, text: string, time: number, gesture: number): string;
   removeValue(layer: string, prim: string, name: string, time: number): string;
-  setMetadata(layer: string, prim: string, key: string, text: string): string;
+  setMetadata(layer: string, prim: string, key: string, text: string, gesture: number): string;
   removeMetadata(layer: string, prim: string, key: string): string;
-  setVariant(prim: string, set: string, name: string): string;
+  setVariant(layer: string, prim: string, set: string, name: string): string;
   removePrim(layer: string, prim: string): string;
   undo(): string;
   redo(): string;
@@ -50,7 +52,7 @@ interface Core {
   primsTouchedBy(layer: string): string;
   primFromSpec(layer: string, path: string): string;
   specChildren(layer: string, path: string): string;
-  specInfo(layer: string, path: string): string;
+  specInfo(layer: string, path: string, prim: string): string;
   buildScene(time: number): string;
   geometry(item: number): Omit<Geometry, 'id'>;
   evaluate(time: number): Omit<Frame, 'geometries' | 'dynamic'> & {
@@ -94,6 +96,16 @@ async function provide(path: string): Promise<boolean> {
   }
   tried.set(path, !!blob);
   return !!blob;
+}
+
+/** Empties the core's file system. */
+function forgetFiles() {
+  for (const [p, found] of tried) {
+    const full = p.startsWith('/') ? p : `${dirname(root)}/${p}`;
+    if (found) try { core.FS.unlink(full); } catch { /* already gone */ }
+  }
+  tried.clear();
+  modified.clear();
 }
 
 /**
@@ -158,14 +170,14 @@ function search(layer: string | null, query: string) {
 
 // ---------------------------------------------------------------- editing
 
-function apply(e: Edit, merge: boolean): EditResult {
+function apply(e: Edit, gesture: number): EditResult {
   const layer = ('layer' in e && e.layer) || '';
   switch (e.kind) {
-    case 'value': return JSON.parse(core.setValue(layer, e.prim, e.name, e.text, e.time, merge));
+    case 'value': return JSON.parse(core.setValue(layer, e.prim, e.name, e.text, e.time, gesture));
     case 'removeValue': return JSON.parse(core.removeValue(layer, e.prim, e.name, e.time ?? NaN));
-    case 'metadata': return JSON.parse(core.setMetadata(layer, e.prim, e.key, e.text));
+    case 'metadata': return JSON.parse(core.setMetadata(layer, e.prim, e.key, e.text, gesture));
     case 'removeMetadata': return JSON.parse(core.removeMetadata(layer, e.prim, e.key));
-    case 'variant': return JSON.parse(core.setVariant(e.prim, e.set, e.name));
+    case 'variant': return JSON.parse(core.setVariant(layer, e.prim, e.set, e.name));
     case 'removePrim': return JSON.parse(core.removePrim(layer, e.prim));
     case 'undo': return JSON.parse(core.undo());
     case 'redo': return JSON.parse(core.redo());
@@ -180,12 +192,7 @@ const api = {
   async open(source: Source, path: string): Promise<OpenResult> {
     core.closeStage();
     isOpen = false;
-    for (const [p, found] of tried) {
-      const full = p.startsWith('/') ? p : `${dirname(root)}/${p}`;
-      if (found) try { core.FS.unlink(full); } catch { /* already gone */ }
-    }
-    tried.clear();
-    modified.clear();
+    forgetFiles();
     read = reader(source);
     root = path;
     if (!(await provide(path))) return { ok: false, missing: [path], diagnostics: [] };
@@ -193,10 +200,34 @@ const api = {
     isOpen = result.ok;
     return result;
   },
-  /** Makes a change. With `merge`, undo takes it back along with the last one. */
-  async edit(e: Edit, merge: boolean): Promise<EditResult & { stage?: OpenResult }> {
+  /**
+   * Reads all files of the open scene again. The session layer, the muted
+   * layers and the edit target stay. Changes that were not saved are lost.
+   * If the root layer cannot be read any more, the scene stays as it is.
+   */
+  async reload(source: Source): Promise<OpenResult> {
+    const next = reader(source, true);
+    const blob = await next(root);
+    const failed = { ok: false, missing: [], diagnostics: [] as Diagnostic[] };
+    if (!blob) return failed;
+    const trial = `/tmp/webusd-trial${root.slice(root.lastIndexOf('.'))}`;
+    core.FS.writeFile(trial, new Uint8Array(await blob.arrayBuffer()));
+    core.takeDiagnostics();
+    const readable = core.canRead(trial);
+    core.FS.unlink(trial);
+    if (!readable) return { ...failed, diagnostics: JSON.parse(core.takeDiagnostics()) };
+    core.releaseLayers();
+    forgetFiles();
+    read = next;
+    await provide(root);
+    const result = await openUntilComplete();
+    isOpen = result.ok;
+    return result;
+  },
+  /** Makes a change. Those with the same `gesture`, if any, are undone together. */
+  async edit(e: Edit, gesture = 0): Promise<EditResult & { stage?: OpenResult }> {
     core.takeMisses();
-    const result = apply(e, merge);
+    const result = apply(e, gesture);
     return result.ok ? { ...result, stage: await complete() } : result;
   },
   setTarget: (layer: string) => core.setTarget(layer),
@@ -204,17 +235,7 @@ const api = {
     JSON.parse(core.valueText(layer ?? '', prim, name, time)),
   timeSamples: (layer: string, prim: string, name: string): { time: number; value: string; size?: number }[] =>
     JSON.parse(core.timeSamples(layer, prim, name)),
-  saveInfo: (ids: string[]): SaveInfo[] => ids.map((id) => {
-    let source = '';
-    try {
-      const data = core.FS.readFile(id);
-      // The start of the file says if it is text.
-      if (data[0] === 35) source = new TextDecoder().decode(data);
-    } catch { /* never read from a file */ }
-    // Leave out strings, which may contain anything.
-    const code = source.replace(/"""[^]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|@[^@\n]*@/g, '').slice(1);
-    return { id, modified: modified.get(id), text: !!source, comments: code.includes('#') };
-  }),
+  saveInfo: (ids: string[]): SaveInfo[] => ids.map((id) => ({ id, modified: modified.get(id) })),
   /** A layer the way it goes into its file. */
   exportLayer(id: string): Uint8Array<ArrayBuffer> {
     const file = core.exportLayer(id);
@@ -250,8 +271,9 @@ const api = {
     JSON.parse(core.propertyInfo(prim, name, time)),
   primsTouchedBy: (layer: string): string[] => JSON.parse(core.primsTouchedBy(layer)),
   primFromSpec: (layer: string, path: string) => core.primFromSpec(layer, path),
-  specInfo: (layer: string, path: string): PrimInfo | null =>
-    JSON.parse(core.specInfo(layer, path)),
+  /** @param prim the composed prim that the spec was selected through, if any. */
+  specInfo: (layer: string, path: string, prim: string | null): PrimInfo | null =>
+    JSON.parse(core.specInfo(layer, path, prim ?? '')),
 
   scene: (time: number): Scene => JSON.parse(core.buildScene(time)),
   geometry: (ids: number[]): Geometry[] => ids.map((id) => ({ id, ...core.geometry(id) })),
@@ -261,8 +283,6 @@ const api = {
   },
   material: (path: string, time: number): MaterialInfo =>
     JSON.parse(core.materialInfo(path, time)),
-  diagnostics: (): Diagnostic[] => JSON.parse(core.takeDiagnostics()),
-
   /** A texture or other plain file, also from inside a .usdz package. */
   async asset(path: string): Promise<Blob | null> {
     if (!path.includes('[')) return read(path);
@@ -283,7 +303,7 @@ function buffersIn(value: unknown, out: Set<ArrayBuffer> = new Set()): Set<Array
 // One call at a time: the core has a single stage and a single thread.
 let queue: Promise<unknown> = Promise.resolve();
 /** Calls that work without an open stage. All others would crash the core. */
-const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset', 'diagnostics']);
+const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset']);
 let isOpen = false;
 
 self.onmessage = ({ data }: MessageEvent<{ id: number; name: keyof Api; args: never[] }>) => {
@@ -293,7 +313,9 @@ self.onmessage = ({ data }: MessageEvent<{ id: number; name: keyof Api; args: ne
       if (!isOpen && !ANYTIME.has(data.name)) throw new Error('No scene is open');
       const result = await (api[data.name] as (...a: never[]) => unknown)(...data.args);
       const binary = data.name === 'geometry' || data.name === 'evaluate';
-      self.postMessage({ id: data.id, result },
+      // What USD said about it, unless that is part of the result.
+      const log: Diagnostic[] = JSON.parse(core.takeDiagnostics());
+      self.postMessage({ id: data.id, result, log },
         { transfer: binary ? [...buffersIn(result)] : [] });
     } catch (e) {
       let error = e instanceof Error ? e.message : String(e);

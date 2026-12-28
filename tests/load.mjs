@@ -12,8 +12,11 @@ export async function load() {
   return usd;
 }
 
-/** Opens a stage: fetches what was missing, then tries again. */
-export function open(usd, root) {
+/**
+ * Opens a stage: fetches what was missing, then tries again.
+ * @param keep uses the root layer that is already in the core's file system.
+ */
+export function open(usd, root, { keep = false } = {}) {
   const tried = new Set();
   const absent = [];
   const add = (path) => {
@@ -24,7 +27,7 @@ export function open(usd, root) {
     usd.FS.writeFile(path, readFileSync(file));
     return true;
   };
-  add(root);
+  if (!keep) add(root);
   for (let rounds = 1; ; ++rounds) {
     const { ok, misses } = JSON.parse(usd.openStage(root));
     const added = misses.filter((m) => /\.usd[acz]?$/.test(m) && !tried.has(m)).map(add);

@@ -1,5 +1,6 @@
 // The JavaScript interface of the core. The typed wrapper is src/core/worker.ts.
 #include "edit.h"
+#include "history.h"
 #include "inspect.h"
 #include "scene.h"
 
@@ -58,6 +59,9 @@ Changes gChanges;
 /// Layers read while a stage is being opened. Opening takes several rounds, and
 /// this keeps each round from reading the same files again.
 std::vector<SdfLayerRefPtr> gKept;
+/// What a stage hands on to the next one that is opened from the same file.
+SdfLayerRefPtr gSession;
+std::vector<std::string> gMuted;
 
 void init() {
     ArSetPreferredResolver("WebResolver");
@@ -71,12 +75,28 @@ std::string version() {
            (PXR_PATCH_VERSION < 10 ? "0" : "") + std::to_string(PXR_PATCH_VERSION);
 }
 
-void closeStage() {
+/// Lets go of all layers, so that they are read from their files again. The
+/// session layer, the muted layers and the edit target are kept.
+void releaseLayers() {
     clearScene();
     clearHistory();
+    if (gStage) {
+        gSession = SdfLayerRefPtr(gStage->GetSessionLayer());
+        gMuted = gStage->GetMutedLayers();
+    }
     gStage.Reset();
     gKept.clear();
 }
+
+void closeStage() {
+    releaseLayers();
+    forgetEdits();
+    gSession.Reset();
+    gMuted.clear();
+}
+
+/// Whether USD can read a file. Leaves its complaints in the log.
+bool canRead(const std::string& path) { return bool(SdfLayer::OpenAsAnonymous(path)); }
 
 /// Opens a stage as far as the files present allow. Returns the paths USD
 /// looked for in vain; the page adds those files and calls this again. The
@@ -87,9 +107,13 @@ std::string openStage(const std::string& path) {
     gDiagnostics.log.clear();
     const SdfLayerRefPtr root = SdfLayer::FindOrOpen(path);
     UsdStageRefPtr stage;
-    if (root && gStage) {
-        stage = UsdStage::Open(root, SdfLayerRefPtr(gStage->GetSessionLayer()), UsdStage::LoadAll);
-        stage->MuteAndUnmuteLayers(gStage->GetMutedLayers(), {});
+    if (gStage) {
+        gSession = SdfLayerRefPtr(gStage->GetSessionLayer());
+        gMuted = gStage->GetMutedLayers();
+    }
+    if (root && gSession) {
+        stage = UsdStage::Open(root, gSession, UsdStage::LoadAll);
+        stage->MuteAndUnmuteLayers(gMuted, {});
     } else if (root) {
         stage = UsdStage::Open(root, UsdStage::LoadAll);
     }
@@ -159,6 +183,8 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("version", &version);
     function("openStage", &openStage);
     function("closeStage", &closeStage);
+    function("releaseLayers", &releaseLayers);
+    function("canRead", &canRead);
     function("takeMisses", &misses);
     function("takeDiagnostics", &takeDiagnostics);
     function("takeChanges", &takeChanges);

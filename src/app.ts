@@ -1,11 +1,12 @@
 // What the app currently shows, and everything the user can make it do.
 import { batch, computed, signal } from '@preact/signals';
-import { usd } from './core/client';
+import { report, usd } from './core/client';
 import { ancestors } from './core/paths';
-import type { Diagnostic, LayerNode, Layers, OpenResult, StageInfo } from './core/types';
+import type { LayerNode, Layers, OpenResult, Scene, StageInfo } from './core/types';
 import * as intake from './files/intake';
 import type { Choice, Target } from './files/intake';
 import { Hierarchy } from './hierarchy';
+import { log, logOnce, startOver } from './log';
 import { Viewport } from './viewport/viewport';
 
 export const phase = signal<'empty' | 'loading' | 'ready'>('empty');
@@ -16,17 +17,13 @@ export const target = signal<Target | null>(null);
 /** A short remark on what was just done. Goes away by itself. */
 export const toast = signal<{ text: string; action?: { label: string; run: () => void } } | null>(null);
 /** Set while the user decides if unsaved changes may be lost. */
-export const leaving = signal<((yes: boolean) => void) | null>(null);
+export const leaving = signal<{ reloading: boolean; decide: (yes: boolean) => void } | null>(null);
 /** A folder with several scenes, waiting for the user to pick one. */
 export const choice = signal<Choice | null>(null);
 
 export const stage = signal<StageInfo | null>(null);
 export const layers = signal<Layers | null>(null);
 export const missing = signal<string[]>([]);
-export const diagnostics = signal<Diagnostic[]>([]);
-export const unsupported = signal<{ path: string; type: string }[]>([]);
-export const missingTextures = signal<string[]>([]);
-export const plainMaterials = signal<string[]>([]);
 /** Changes whenever the composed stage does, so that panels read it again. */
 export const revision = signal(0);
 
@@ -53,6 +50,9 @@ export const purposes = signal<Set<string>>(new Set());
 export const sceneLights = signal(true);
 export const hasLights = signal(false);
 export const grid = signal(true);
+export const frustums = signal(true);
+/** Whether showing a layer also makes it the one that edits go to. */
+export const targetFollows = signal(localStorage.getItem('targetFollows') === 'true');
 
 export let viewport: Viewport;
 
@@ -60,9 +60,10 @@ export function createViewport(host: HTMLElement) {
   viewport = new Viewport(host, {
     onPick: (path) => void pick(path),
     onLeaveCamera: () => { camera.value = null; },
-    onMaterials: ({ missing, unsupported: plain }) => {
-      if (missing.size !== missingTextures.value.length) missingTextures.value = [...missing];
-      if (plain.size !== plainMaterials.value.length) plainMaterials.value = [...plain];
+    onMaterials: ({ missing, unsupported }) => {
+      for (const file of missing) logOnce('warning', `Texture not found: ${shortPath(file)}`, { from: '3D view' });
+      for (const prim of unsupported)
+        logOnce('warning', 'Drawn in grey, because it has no UsdPreviewSurface', { from: '3D view', prim });
     },
     onProgress: (done, total) => {
       progress.value = done < total ? `Loading geometry, ${done} of ${total}` : '';
@@ -76,6 +77,25 @@ export const fileName = computed(() => target.value?.root.split('/').at(-1) ?? '
 export function shortPath(path: string): string {
   const mount = target.value?.source.mount;
   return mount && path.startsWith(mount + '/') ? path.slice(mount.length + 1) : path;
+}
+
+// ---------------------------------------------------------------- messages
+
+/** Shows a short remark, and keeps it in the console. */
+export function say(text: string, action?: { label: string; run: () => void }, level: 'info' | 'warning' = 'info') {
+  toast.value = { text, action };
+  log(level, text);
+}
+/** Shows a message that stays until it is dismissed. */
+function complain(text: string) {
+  notice.value = text;
+  log('error', text);
+}
+function reportStage(result: OpenResult, scene?: Scene) {
+  report(result.diagnostics);
+  for (const file of result.missing) logOnce('warning', `File not found: ${shortPath(file)}`, { from: 'USD' });
+  for (const { type, path } of scene?.unsupported ?? [])
+    logOnce('warning', `Not drawn: prims of type ${type}`, { from: '3D view', prim: path });
 }
 
 // ---------------------------------------------------------------- layer colours
@@ -109,7 +129,7 @@ async function run(action: () => Promise<void>) {
   } catch (e) {
     progress.value = '';
     if (phase.value === 'loading') phase.value = stage.value ? 'ready' : 'empty';
-    notice.value = `Something went wrong: ${(e as Error).message}`;
+    complain(`Something went wrong: ${(e as Error).message}`);
     console.error(e);
   }
 }
@@ -127,7 +147,7 @@ export const open = (from: () => Promise<Target | Choice | null>) => run(async (
   if (!result) return;
   if ('scenes' in result) {
     if (result.scenes.length) choice.value = result;
-    else notice.value = 'There are no USD files in there.';
+    else complain('There are no USD files in there.');
     return;
   }
   await replaceScene(result);
@@ -135,12 +155,42 @@ export const open = (from: () => Promise<Target | Choice | null>) => run(async (
 
 /** Opens a scene in place of the current one, if its changes are not needed. */
 async function replaceScene(next: Target) {
-  if (layers.value?.unsaved.length) {
-    const yes = await new Promise<boolean>((decide) => { leaving.value = decide; });
-    leaving.value = null;
-    if (!yes) return;
-  }
-  await inTurn(() => load(next));
+  if (await mayDrop(false)) await inTurn(() => load(next));
+}
+
+/** Asks before unsaved changes are lost. */
+async function mayDrop(reloading: boolean): Promise<boolean> {
+  if (!layers.value?.unsaved.length) return true;
+  const yes = await new Promise<boolean>((decide) => { leaving.value = { reloading, decide }; });
+  leaving.value = null;
+  return yes;
+}
+
+/** Files from an upload are copies, which the browser cannot read again. */
+export const canReload = computed(() => {
+  const at = target.value;
+  return !!at && (at.source.kind !== 'files' || !!at.file);
+});
+
+/** Reads the files of the scene again and keeps everything else as it is. */
+export async function reload() {
+  const at = target.value;
+  if (!at || !canReload.value || phase.value !== 'ready' || !(await mayDrop(true))) return;
+  await change(async () => {
+    if (at.file && at.source.kind === 'files')
+      at.source = { ...at.source, files: [[at.file.name, await at.file.getFile()]] };
+    const result = await usd.reload(at.source);
+    if (!result.ok) {
+      report(result.diagnostics);
+      const why = result.diagnostics[0]?.text;
+      complain(`${fileName.value} could not be read again, so nothing has changed here.${why ? ' ' + why : ''}`);
+      return;
+    }
+    startOver();
+    notice.value = null;
+    say(`Reloaded ${fileName.value}.`);
+    return result;
+  }, true);
 }
 
 export const choose = (path: string) => {
@@ -155,7 +205,7 @@ export const giveFolder = () => run(async () => {
   if (!file) return;
   const result = await intake.pickFolderFor(file);
   if (result === 'outside')
-    notice.value = `That folder does not contain ${file.name}. Pick the one it is in, or one further up.`;
+    complain(`That folder does not contain ${file.name}. Pick the one it is in, or one further up.`);
   else if (result) await replaceScene(result);
 });
 
@@ -172,11 +222,13 @@ async function load(next: Target) {
     playing.value = false;
     stage.value = null;
     layers.value = null;
+    missing.value = [];
     layer.value = nextLayer.value = selected.value = selectedSpec.value = camera.value = null;
     hierarchy.value = null;
     search.value = '';
     target.value = next;
   });
+  startOver();
   unfolded.clear();
   viewport.clear();
   viewport.setGhosts(null);
@@ -186,8 +238,9 @@ async function load(next: Target) {
     phase.value = 'empty';
     target.value = null;
     progress.value = '';
+    reportStage(result);
     const why = result.diagnostics.find((d) => d.level !== 'warning')?.text;
-    notice.value = `${next.root.split('/').at(-1)} could not be opened.${why ? ' ' + why : ''}`;
+    complain(`${next.root.split('/').at(-1)} could not be opened.${why ? ' ' + why : ''}`);
     return;
   }
   const info = await usd.stageInfo();
@@ -199,17 +252,16 @@ async function load(next: Target) {
     layers.value = all;
     hierarchy.value = rows;
     missing.value = result.missing;
-    diagnostics.value = result.diagnostics;
-    missingTextures.value = plainMaterials.value = [];
     phase.value = 'ready';
     progress.value = 'Loading geometry';
     revision.value++;
   });
+  log('info', `Opened ${shortPath(next.root)}`);
   const scene = await usd.scene(at);
   await usd.changes(); // only those from here on matter
+  reportStage(result, scene);
   // The panels already work while this goes on.
   arriving = run(async () => {
-    unsupported.value = scene.unsupported;
     await viewport.load(scene, info, at);
     if (target.value !== next) return;
     progress.value = '';
@@ -239,8 +291,9 @@ let changing = false;
  * Changes the stage. The old picture and panels stay until everything is
  * ready for the new ones, and what did not change is never replaced.
  * @param action makes the change. Without a result, there was none.
+ * @param reread whether textures may have changed, too.
  */
-export const change = (action: () => Promise<OpenResult | undefined>) => inTurn(async () => {
+export const change = (action: () => Promise<OpenResult | undefined>, reread = false) => inTurn(async () => {
   playing.value = false;
   await arriving;
   changing = true;
@@ -249,22 +302,23 @@ export const change = (action: () => Promise<OpenResult | undefined>) => inTurn(
   try {
     const result = await action();
     if (!result) return;
+    if (!result.ok) throw new Error('USD could not open the scene again. Open it from the File menu.');
     const [info, all, scene, changes, still] = await Promise.all([usd.stageInfo(), usd.layers(),
       usd.scene(at), usd.changes(), selected.value ? usd.primInfo(selected.value, at) : null]);
     const id = layer.value && isUsed(all, layer.value) ? layer.value : null;
-    const spec = id && selectedSpec.value;
+    const kept = id && selectedSpec.value;
+    const spec = kept && (await usd.specInfo(id, kept, null)) ? kept : null;
     const prim = still && selected.value;
     const [rows, touched, showScene] = await Promise.all([readRows(id, id ? spec : prim),
-      readTouched(id), viewport.prepare(scene, info, at, changes)]);
+      readTouched(id), viewport.prepare(scene, info, at, changes, reread)]);
     batch(() => {
       stage.value = info;
       layers.value = all;
       hierarchy.value = rows;
       missing.value = result.missing;
-      const seen = new Set(diagnostics.value.map((d) => d.text));
-      diagnostics.value = [...diagnostics.value, ...result.diagnostics.filter((d) => !seen.has(d.text))];
-      unsupported.value = scene.unsupported;
-      layer.value = nextLayer.value = id;
+      // The user may already have gone for another layer, whose turn is next.
+      if (nextLayer.value === layer.value) nextLayer.value = id;
+      layer.value = id;
       selected.value = prim;
       selectedSpec.value = spec;
       revision.value++;
@@ -273,6 +327,7 @@ export const change = (action: () => Promise<OpenResult | undefined>) => inTurn(
       viewport.select(prim);
       readViewport();
     });
+    reportStage(result, scene);
   } finally {
     clearTimeout(slow);
     progress.value = '';
@@ -345,7 +400,7 @@ async function selectionIn(id: string | null, spec?: string): Promise<[prim: str
   const own = prim && (await specOf(prim, id));
   if (own) return [prim, own];
   for (const path of [selectedSpec.value, prim])
-    if (path && (await usd.specInfo(id, path))) return [(await usd.primFromSpec(id, path)) || null, path];
+    if (path && (await usd.specInfo(id, path, null))) return [(await usd.primFromSpec(id, path)) || null, path];
   return [null, null];
 }
 
@@ -357,9 +412,15 @@ export function focusLayer(id: string | null, spec?: string) {
   nextLayer.value = id;
   return inTurn(async () => {
     if (nextLayer.value !== id || !stage.value) return; // the user already moved on
+    if (id && !isUsed(layers.value!, id)) {
+      nextLayer.value = layer.value;
+      return;
+    }
     const [prim, at] = await selectionIn(id, spec);
-    const [rows, touched] = await Promise.all([readRows(id, id ? at : prim), readTouched(id)]);
+    if (id && targetFollows.value) await usd.setTarget(id); // stays where it is if this is locked
+    const [rows, touched, all] = await Promise.all([readRows(id, id ? at : prim), readTouched(id), usd.layers()]);
     batch(() => {
+      layers.value = all;
       layer.value = id;
       hierarchy.value = rows;
       select(prim, at);
@@ -434,5 +495,9 @@ export function setPurpose(name: string, on: boolean) {
 export function setGrid(on: boolean) {
   grid.value = on;
   viewport.setGridVisible(on);
+}
+export function setFrustums(on: boolean) {
+  frustums.value = on;
+  viewport.setFrustumsVisible(on);
 }
 export const openSample = () => open(async () => intake.openUrl('sample/scene.usda'));

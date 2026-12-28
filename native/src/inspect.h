@@ -21,4 +21,5 @@ std::string primFromSpec(const std::string& layerId, const std::string& path);
 
 // One layer on its own, before composition.
 std::string specChildren(const std::string& layerId, const std::string& path);
-std::string specInfo(const std::string& layerId, const std::string& path);
+std::string specInfo(const std::string& layerId, const std::string& path,
+                     const std::string& primPath);

@@ -8,9 +8,10 @@ import {
   selectRow, shortPath, time,
 } from '../app';
 import { usd } from '../core/client';
-import type { AttrInfo, LayerNode, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
-import { edit, editedLayer } from '../edits';
+import type { AttrInfo, LayerNode, ListEdit, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
+import { edit, editedLayer, placeOf, type Place } from '../edits';
 import { Icon, primIcon } from './icons';
+import { MenuButton } from './Popups';
 import { Shown, ValueEditor } from './ValueEditor';
 
 /** Keeps the last result of an async query while its inputs change. */
@@ -24,10 +25,10 @@ function useQuery<T>(query: () => Promise<T>, deps: unknown[]): T | null {
   return result.value;
 }
 
-function LayerChip({ id, path }: { id: string; path?: string }) {
+function LayerChip({ id, path, title }: { id: string; path?: string; title?: string }) {
   return (
     <button class="layer-chip" style={{ '--layer': layerColors.value.get(id) }}
-      title={`Show ${shortPath(id)} on its own`} onClick={() => void focusLayer(id, path)}>
+      title={`${title ? title + '\n' : ''}Show ${shortPath(id)} on its own`} onClick={() => void focusLayer(id, path)}>
       <span class="chip" />{layerNames.value.get(id) ?? id.split('/').at(-1)}
     </button>
   );
@@ -53,6 +54,51 @@ function PathLinks({ paths }: { paths: string[] }) {
   ))}</>;
 }
 
+/** What a list edit does, and to which references, paths or names. */
+function ListView({ list, layer: id, composed }: { list: ListEdit; layer?: string | null; composed?: boolean }) {
+  return (
+    <ul class="list-edit">
+      {list.map(({ op, items }) => <li key={op}>
+        {!composed && <small title={op === 'explicit' ? 'Replaces the whole list, whatever weaker layers say' : undefined}>{op}</small>}
+        {items.length ? <ul>{items.map((i, n) => {
+          const shift = [i.offset && `offset ${i.offset}`, i.scale && `scale ${i.scale}`].filter(Boolean).join(', ');
+          const inside = i.layer ?? (i.asset ? null : id);
+          return <li key={n}>
+            {i.text !== undefined && <span class="value">{i.text}</span>}
+            {i.asset && (i.layer ? <LayerChip id={i.layer} path={i.path} title={i.asset} />
+              : <span class="value">{i.asset}</span>)}
+            {i.path && (inside ? <button class="path-link" onClick={() => void focusLayer(inside, i.path)}>{i.path}</button>
+              : <span class="value">{i.path}</span>)}
+            {shift && <span class="tag">{shift}</span>}
+          </li>;
+        })}</ul> : <span class="value none">empty</span>}
+      </li>)}
+    </ul>
+  );
+}
+
+/** A row of a section, whose name is cut off rather than wrapped. */
+function Line({ name, title, from, faded, open, toggle, remove, children }: {
+  name: string; title?: string; faded?: boolean;
+  /** The layer that has the value. */
+  from?: string;
+  /** Set if the row unfolds. */
+  open?: boolean; toggle?: () => void;
+  remove?: { what: string; run: () => void } | false;
+  children: ComponentChildren;
+}) {
+  const label = <><span class="chip" title={from && `Set in ${shortPath(from)}`}
+    style={{ '--layer': from ? layerColors.value.get(from) : 'transparent' }} /><span class="cut">{name}</span></>;
+  return (
+    <div class={`line ${faded ? 'faded' : ''}`}>
+      {toggle ? <button class="name" aria-expanded={open} title={title ?? name} onClick={toggle}>{label}</button>
+        : <span class="name" title={title ?? name}>{label}</span>}
+      <div class="content">{children}</div>
+      {remove ? <Remove {...remove} /> : <span />}
+    </div>
+  );
+}
+
 /** Values that a piece of metadata starts with when it is added. */
 const STAGE_META: Record<string, string> = { documentation: '', comment: '', defaultPrim: '', upAxis: 'Y',
   metersPerUnit: '1', startTimeCode: '1', endTimeCode: '100', timeCodesPerSecond: '24', framesPerSecond: '24' };
@@ -70,33 +116,27 @@ function MetaTree({ value }: { value: MetaValue }) {
   );
 }
 /** @param on what the metadata belongs to, if it can be changed. */
-function Metadata({ items, on }: { items: Meta[]; on?: { layer: string | null; prim: string } }) {
-  return (
-    <dl class="fields">
-      {items.map((m) => <div key={m.key}><dt>{m.key}</dt><dd>
-        {on && m.type && typeof m.value === 'string'
-          ? <ValueEditor value={m.value} type={m.type} options={META_OPTIONS[m.key]} label={m.key} commit={edit}
-              edit={(text) => ({ kind: 'metadata', ...on, key: m.key, text })} />
-          : <MetaTree value={m.value} />}</dd>
-        {on && m.own && <Remove what={m.key} run={() => edit({ kind: 'removeMetadata', ...on, key: m.key })} />}
-      </div>)}
-    </dl>
-  );
+function Metadata({ items, on, layer: id }: { items: Meta[]; on?: Place | null; layer?: string | null }) {
+  return <div class="lines">{items.map((m) => (
+    <Line key={m.key} name={m.key} from={m.layer}
+      remove={!!on && m.own && { what: m.key, run: () => void edit({ kind: 'removeMetadata', ...on, key: m.key }) }}>
+      {m.list ? <ListView list={m.list} layer={m.layer ?? id} composed={!id} />
+        : on && m.type && typeof m.value === 'string'
+        ? <ValueEditor value={m.value} type={m.type} options={META_OPTIONS[m.key]} label={m.key} commit={edit}
+            edit={(text) => ({ kind: 'metadata', ...on, key: m.key, text })} />
+        : <MetaTree value={m.value ?? ''} />}
+    </Line>
+  ))}</div>;
 }
-function AddMetadata({ items, on }: { items: Meta[]; on: { layer: string | null; prim: string } }) {
+function AddMetadata({ items, on }: { items: Meta[]; on: Place }) {
   const all = on.prim === '/' ? STAGE_META : PRIM_META;
   const left = Object.keys(all).filter((k) => !items.some((m) => m.key === k));
   if (!left.length) return null;
   return (
-    <select class="add" aria-label="Add metadata" value="" onChange={(e) => {
-      const key = e.currentTarget.value;
-      const text = key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key];
-      e.currentTarget.value = '';
-      void edit({ kind: 'metadata', ...on, key, text });
-    }}>
-      <option value="">Add…</option>
-      {left.map((k) => <option key={k}>{k}</option>)}
-    </select>
+    <div class="add"><MenuButton label="Add…">
+      {left.map((key) => <button key={key} onClick={() => void edit({ kind: 'metadata', ...on, key,
+        text: key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key] })}>{key}</button>)}
+    </MenuButton></div>
   );
 }
 
@@ -107,29 +147,22 @@ function Remove({ what, run }: { what: string; run: () => void }) {
 }
 
 /** The keys that one layer has for an attribute. */
-function Keys({ id, prim, attr }: { id: string; prim: string; attr: AttrInfo }) {
+function Keys({ id, prim, attr, editable }: { id: string; prim: string; attr: AttrInfo; editable: boolean }) {
   const keys = useQuery(() => usd.timeSamples(id, prim, attr.name), [id, prim, attr.name, revision.value]);
   if (!keys?.length) return null;
   return <>
     <h4>{attr.samples!.toLocaleString()} keys{keys.length < attr.samples! ? `, the first ${keys.length} of them` : ''}</h4>
-    <dl class="fields keys">
-      {keys.map((k) => <div key={k.time}><dt>{k.time}</dt><dd>
-        <ValueEditor {...k} type={attr.type} label={`${attr.name} at ${k.time}`} commit={edit}
-          load={() => usd.valueText(id, prim, attr.name, k.time)}
-          edit={isEditable(id) ? (text) => ({ kind: 'value', layer: id, prim, name: attr.name, text, time: k.time }) : null} />
-      </dd>
-        {isEditable(id) && <Remove what={`the key at ${k.time}`}
-          run={() => edit({ kind: 'removeValue', layer: id, prim, name: attr.name, time: k.time })} />}
-      </div>)}
-    </dl>
+    <div class="lines keys">
+      {keys.map((k) => (
+        <Line key={k.time} name={String(k.time)} remove={editable && { what: `the key at ${k.time}`,
+          run: () => void edit({ kind: 'removeValue', layer: id, prim, name: attr.name, time: k.time }) }}>
+          <ValueEditor {...k} type={attr.type} label={`${attr.name} at ${k.time}`} commit={edit}
+            load={() => usd.valueText(id, prim, attr.name, k.time)}
+            edit={editable ? (text) => ({ kind: 'value', layer: id, prim, name: attr.name, text, time: k.time }) : null} />
+        </Line>
+      ))}
+    </div>
   </>;
-}
-
-/** Whether a layer can be changed at all. */
-function isEditable(id: string): boolean {
-  const find = (l: Omit<LayerNode, 'children'> & { children?: LayerNode[] }): boolean =>
-    (l.id === id && !!l.locked) || !!l.children?.some(find);
-  return !layers.value?.stack.some(find) && !layers.value?.others.some(find);
 }
 
 /** The unfolded part of a property: who says what about it. */
@@ -146,10 +179,11 @@ function PropertyDetails({ prim, name }: { prim: string; name: string }) {
           {info.stack.map((o, i) => (
             <li key={i}>
               <LayerChip id={o.layer} path={o.path.replace(/\.[^/]*$/, '')} />
-              <span class="value">
-                {o.connection ?? o.value ?? (o.samples ? '' : 'no value')}
+              {o.list && <ListView list={o.list} layer={o.layer} />}
+              {(!o.list || o.value !== undefined || !!o.samples) && <span class="value">
+                {o.value ?? (o.samples ? '' : 'no value')}
                 {o.samples ? <small> {o.samples} time samples</small> : null}
-              </span>
+              </span>}
             </li>
           ))}
         </ol>
@@ -160,49 +194,41 @@ function PropertyDetails({ prim, name }: { prim: string; name: string }) {
   );
 }
 
-/** @param editable whether the prim can be changed where it is shown. */
-function PropertyRow({ prim, id, editable, attr, rel }: {
-  prim: string; id: string | null; editable: boolean; attr?: AttrInfo; rel?: RelInfo;
+/** @param on what an edit is about, if the prim can be changed. */
+function PropertyRow({ prim, id, on, attr, rel }: {
+  prim: string; id: string | null; on: Place | null; attr?: AttrInfo; rel?: RelInfo;
 }) {
   const open = useSignal(false);
-  const { name, authored } = (attr ?? rel)!;
-  const from = attr?.layer;
+  const { name, authored, layer: from } = (attr ?? rel)!;
+  const toggle = () => { open.value = !open.value; };
   const targets = attr?.connections ?? rel?.targets;
   // On its own, a layer may have nothing but keys. Those are listed below.
   const onlyKeys = id && attr?.samples && !attr.value;
   return (
-    <div class={`prop ${authored ? '' : 'fallback'}`}>
-      <div class="prop-line">
-        <button class="prop-name" aria-expanded={open.value}
-          title={`${name}\n${attr?.type ?? 'relationship'}`}
-          onClick={() => { open.value = !open.value; }}>
-          <span class="chip" title={from && `Set in ${shortPath(from)}`}
-            style={{ '--layer': from ? layerColors.value.get(from) : 'transparent' }} />
-          {name}
-        </button>
-        <div class="prop-value">
-          {targets?.length ? <PathLinks paths={targets} />
-            : onlyKeys ? null
-            : attr ? <ValueEditor value={attr.value ?? ''} type={attr.type} size={attr.size} options={attr.options}
-                label={name} commit={edit} load={() => usd.valueText(id, prim, name, id ? NaN : time.value)}
-                edit={editable ? (text) => ({ kind: 'value', layer: id, prim, name, text, time: id ? NaN : time.value }) : null} />
-            : <span class="value none">no targets</span>}
-          {attr?.samples ? <button class="tag" onClick={() => { open.value = !open.value; }}
-            title={attr.keyed ? 'Number of keys. A new value becomes a key at the current time.' : 'Number of keys'}>
-            {attr.samples} keys</button> : null}
-        </div>
-        {editable && attr?.own && <Remove what={name} run={() => edit({ kind: 'removeValue', layer: id, prim, name })} />}
-      </div>
+    <div class="prop">
+      <Line name={name} title={`${name}\n${attr?.type ?? 'relationship'}`} from={from} faded={!authored}
+        open={open.value} toggle={toggle}
+        remove={!!on && attr?.own && { what: name, run: () => void edit({ kind: 'removeValue', ...on, name }) }}>
+        {targets?.length ? <PathLinks paths={targets} />
+          : onlyKeys ? null
+          : attr ? <ValueEditor value={attr.value ?? ''} type={attr.type} size={attr.size} options={attr.options}
+              label={name} commit={edit} load={() => usd.valueText(id, prim, name, id ? NaN : time.value)}
+              edit={on && ((text) => ({ kind: 'value', ...on, name, text, time: on.layer ? NaN : time.value }))} />
+          : <span class="value none">no targets</span>}
+        {attr?.samples ? <button class="tag" onClick={toggle}
+          title={attr.keyed ? 'Number of keys. A new value becomes a key at the current time.' : 'Number of keys'}>
+          {attr.samples} keys</button> : null}
+      </Line>
       {open.value && (id
-        ? <div class="details"><Metadata items={[{ key: 'type', value: attr?.type ?? 'relationship' },
+        ? <div class="details"><Metadata layer={id} items={[{ key: 'type', value: attr?.type ?? 'relationship' },
             ...(attr?.metadata ?? []).filter((m) => m.key !== 'timeSamples')]} />
-            {attr?.samples ? <Keys id={id} prim={prim} attr={attr} /> : null}</div>
+            {attr?.samples ? <Keys id={id} prim={prim} attr={attr} editable={!!on?.layer} /> : null}</div>
         : <PropertyDetails prim={prim} name={name} />)}
     </div>
   );
 }
 
-function Properties({ info, id, editable }: { info: PrimInfo; id: string | null; editable: boolean }) {
+function Properties({ info, id, on }: { info: PrimInfo; id: string | null; on: Place | null }) {
   const filter = useSignal('');
   const all = useSignal(false);
   const props = [
@@ -217,8 +243,8 @@ function Properties({ info, id, editable }: { info: PrimInfo; id: string | null;
     <Section title="Properties" count={shown.length}>
       {props.length > 8 && <input class="filter" type="search" placeholder="Filter properties"
         value={filter.value} onInput={(e) => { filter.value = e.currentTarget.value; }} />}
-      {shown.map((p) => <PropertyRow key={p.name} prim={info.path} id={id} editable={editable}
-        attr={'attr' in p ? p.attr : undefined} rel={'rel' in p ? p.rel : undefined} />)}
+      <div class="lines">{shown.map((p) => <PropertyRow key={p.name} prim={info.path} id={id} on={on}
+        attr={'attr' in p ? p.attr : undefined} rel={'rel' in p ? p.rel : undefined} />)}</div>
       {!id && hidden > 0 && <button class="link" onClick={() => { all.value = !all.value; }}>
         {all.value ? 'Hide' : 'Show'} {hidden} at their defaults</button>}
     </Section>
@@ -248,23 +274,21 @@ function Sublayers({ id }: { id: string }) {
 export function Inspector() {
   const shown = layer.value;
   const path = (shown ? selectedSpec.value : selected.value) ?? '/';
+  const prim = selected.value;
   // While playing, reading every value again would slow the picture down.
   const at = playing.value ? 0 : time.value;
   const info = useQuery(
-    async () => ({ id: shown, path,
-      info: shown ? await usd.specInfo(shown, path) : await usd.primInfo(path, time.peek()) }),
-    [shown, path, at, revision.value]);
+    async () => ({ id: shown, path, prim,
+      info: shown ? await usd.specInfo(shown, path, prim) : await usd.primInfo(path, time.peek()) }),
+    [shown, path, prim, at, revision.value]);
   if (!info) return <aside class="inspector" />;
   // Until the answer for a new selection is there, the last one stays.
   const { id, info: p } = info;
   if (!p) return <aside class="inspector"><p class="hint">Nothing here for {info.path}.</p></aside>;
   const isRoot = p.path === '/';
-  const [session, root] = layers.value?.stack ?? [];
-  const goesTo = editedLayer.value;
-  // The stage only has the metadata of its root layer, with the session's on top.
-  const editable = id ? isEditable(id)
-    : isRoot ? goesTo === root?.id || goesTo === session?.id : !p.proxy;
-  const on = editable ? { layer: id, prim: p.path } : undefined;
+  const on = p.locked ? null : placeOf(id, p.path, info.prim);
+  /** Looking at one layer while the edits go to another one. */
+  const apart = !!id && !on?.layer;
   const states = [p.active === false && 'inactive', p.loaded === false && 'unloaded',
     p.visible === false && 'hidden', p.instance && 'instance', p.proxy && 'instance proxy',
     p.purpose && p.purpose !== 'default' && p.purpose, p.kind].filter(Boolean) as string[];
@@ -274,44 +298,40 @@ export function Inspector() {
         <Icon name={isRoot ? 'stack' : primIcon(p.type)} />
         <div>
           <p class="kind">{isRoot ? (id ? 'Selected layer' : 'Composed scene') : 'Selected prim'}
-            {id && !isRoot && <>, only in <LayerChip id={id} /></>}</p>
+            {id && !isRoot && <>, in <LayerChip id={id} /></>}</p>
           <h1>{isRoot ? (id ? layerNames.value.get(id) : fileName.value) : p.name || p.path}</h1>
           <p class="sub">{isRoot ? (id ? shortPath(id) : 'Nothing selected. This is the metadata of the stage.')
             : `${id ? p.spec.toLowerCase() + ' ' : ''}${p.type || 'untyped prim'}`}
-            {states.map((s) => <span key={s} class="tag">{s}</span>)}</p>
+            {states.map((s) => <span key={s} class="tag">{s}</span>)}
+            {!on && <span class="tag" title={p.locked}>read-only</span>}</p>
           {!isRoot && <button class="prim-path" title="Copy path"
             onClick={() => void navigator.clipboard.writeText(p.path)}>{p.path}</button>}
-          <p class="goes-to" style={{ '--layer': layerColors.value.get(goesTo ?? '') }}>
-            {!editable ? <>{id ? 'Read-only: inside of a .usdz' : isRoot ? <>Only {root?.name} can have metadata of the stage</>
-                : 'Read-only: part of an instance. Edit it in a layer it comes from'}</>
-              : id ? null : <><Icon name="pencil" />Edits go to <span class="chip" />{layerNames.value.get(goesTo!)}</>}</p>
         </div>
       </header>
 
       {id && isRoot && <Sublayers id={id} />}
 
       {!!p.variants?.length && <Section title="Variants">
-        {p.variants.map((v) => (
-          <label key={v.set} class="variant">
-            <span>{v.set}</span>
-            <select value={v.selection} disabled={!editable} onChange={(e) =>
-              void edit({ kind: 'variant', prim: p.path, set: v.set, name: e.currentTarget.value })}>
-              <option value="">none</option>
+        <div class="lines">{p.variants.map((v) => (
+          <Line key={v.set} name={v.set}>
+            <select class="field choice" aria-label={`Variant ${v.set}`} value={v.selection} disabled={!on} onChange={(e) =>
+              void edit({ kind: 'variant', ...on!, set: v.set, name: e.currentTarget.value })}>
+              <option value="">{id ? 'not set here' : 'none'}</option>
               {v.options.map((o) => <option key={o}>{o}</option>)}
             </select>
-          </label>
-        ))}
+          </Line>
+        ))}</div>
       </Section>}
 
-      <Properties key={`${id}${p.path}`} info={p} id={id} editable={editable} />
+      <Properties key={`${id}${p.path}`} info={p} id={id} on={on} />
 
       {!!p.apis?.length && <Section title="Applied schemas" count={p.apis.length}>
         <p class="tags">{p.apis.map((a) => <span key={a} class="tag">{a}</span>)}</p>
       </Section>}
 
-      {(p.metadata.length > 0 || on) && <Section title="Metadata" count={p.metadata.length}>
-        <Metadata items={p.metadata} on={on} />
-        {on && <AddMetadata items={p.metadata} on={on} />}
+      {(p.metadata.length > 0 || (on && !apart)) && <Section title="Metadata" count={p.metadata.length}>
+        <Metadata items={p.metadata} on={on} layer={id} />
+        {on && !apart && <AddMetadata items={p.metadata} on={on} />}
       </Section>}
 
       {!!p.stack?.length && <Section title="Composed from" count={p.stack.length}>

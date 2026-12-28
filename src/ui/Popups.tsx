@@ -1,12 +1,14 @@
 // Things that open above the page: menus, context menus and dialogs.
+import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
-/** Calls `close` on a click outside of the element, and on Escape. */
-function useDismiss(ref: { current: HTMLElement | null }, close: () => void) {
+/** Calls `close` on a click outside of the element and its owner, and on Escape. */
+function useDismiss(ref: { current: HTMLElement | null }, close: () => void, owner?: HTMLElement | null) {
   useEffect(() => {
     const listen = (e: Event) => {
-      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) close();
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node) &&
+        !owner?.contains(e.target as Node)) close();
     };
     addEventListener('pointerdown', listen);
     addEventListener('keydown', listen);
@@ -29,12 +31,15 @@ export function Menu({ label, children }: { label: ComponentChildren; children: 
   );
 }
 
-/** A menu at the pointer. Its owner stops drawing it on `close`. */
-export function ContextMenu({ x, y, close, children }: {
-  x: number; y: number; close: () => void; children: ComponentChildren;
+/**
+ * A menu at the pointer. Its owner stops drawing it on `close`.
+ * @param owner a button that opens and closes it by itself.
+ */
+export function ContextMenu({ x, y, close, owner, children }: {
+  x: number; y: number; close: () => void; owner?: HTMLElement | null; children: ComponentChildren;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  useDismiss(ref, close);
+  useDismiss(ref, close, owner);
   useEffect(() => {
     addEventListener('blur', close);
     addEventListener('wheel', close, { passive: true });
@@ -49,6 +54,19 @@ export function ContextMenu({ x, y, close, children }: {
     <div class="menu-panel context" ref={ref} onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => { if ((e.target as Element).closest('button')) close(); }}>{children}</div>
   );
+}
+
+/** A button that opens a menu of its own, also where a panel would cut that off. */
+export function MenuButton({ label, children }: { label: string; children: ComponentChildren }) {
+  const at = useSignal<{ x: number; y: number } | null>(null);
+  const ref = useRef<HTMLButtonElement>(null);
+  return <>
+    <button class="button" ref={ref} aria-expanded={!!at.value} onClick={() => {
+      const box = ref.current!.getBoundingClientRect();
+      at.value = at.value ? null : { x: box.left, y: box.bottom + 4 };
+    }}>{label}</button>
+    {at.value && <ContextMenu {...at.value} owner={ref.current} close={() => { at.value = null; }}>{children}</ContextMenu>}
+  </>;
 }
 
 export function Dialog({ title, close, children }: {

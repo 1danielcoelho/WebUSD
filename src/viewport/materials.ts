@@ -129,8 +129,9 @@ export class Materials {
   /**
    * Forgets some materials, so that `get` reads them again. The old ones stay
    * usable until the returned function is called.
+   * @param files whether to forget the texture files, too.
    */
-  forget(which: (path: string) => boolean): () => void {
+  forget(which: (path: string) => boolean, files: boolean): () => void {
     const old: THREE.Material[] = [];
     for (const [key, material] of this.built) {
       const path = key.slice(0, key.indexOf('|'));
@@ -140,7 +141,15 @@ export class Materials {
     }
     for (const path of this.infos.keys()) if (which(path)) this.infos.delete(path);
     for (const path of this.unsupported) if (which(path)) this.unsupported.delete(path);
-    return () => old.forEach(release);
+    const images = files ? [...this.images.values()] : [];
+    if (files) {
+      this.images.clear();
+      this.missing.clear();
+    }
+    return () => {
+      old.forEach(release);
+      for (const image of images) void image.then((t) => t?.dispose());
+    };
   }
 
   private async apply(m: THREE.MeshPhysicalMaterial, path: string, uvNames: string[]) {

@@ -39,7 +39,7 @@ test('reports every opinion on a property, strongest first', () => {
 test('shows one layer without composition', () => {
   const kids = JSON.parse(usd.specChildren('/sample/assets/crate.usda', '/Crate'));
   assert.deepEqual(kids.map((k) => k.name), ['Box', 'Looks', 'finish = metal', 'finish = wood']);
-  assert.equal(JSON.parse(usd.specInfo('/sample/scene.usda', '/World/Ball')).spec, 'Over');
+  assert.equal(JSON.parse(usd.specInfo('/sample/scene.usda', '/World/Ball', '')).spec, 'Over');
   assert.match(JSON.parse(usd.layerText('/sample/scene.usda', false)).text, /^#usda 1\.0/);
 });
 
@@ -100,7 +100,7 @@ test('finds any text of the hierarchy, in the stage and in a layer', () => {
 
 test('says which prims a variant changes', () => {
   usd.takeChanges();
-  usd.setVariant('/World/CrateA', 'finish', 'metal');
+  usd.setVariant('', '/World/CrateA', 'finish', 'metal');
   const { resynced, changed } = JSON.parse(usd.takeChanges());
   assert.deepEqual(resynced, ['/World/CrateA']);
   assert.ok(changed.every((p) => '/World/CrateA'.startsWith(p)), changed.join());
@@ -111,7 +111,7 @@ test('mutes the session layer', () => {
   const choice = () => JSON.parse(usd.primInfo('/World/CrateA', 1)).variants[0].selection;
   const session = JSON.parse(usd.layers()).stack[0].id;
   usd.setTarget(session);
-  usd.setVariant('/World/CrateA', 'finish', 'wood');
+  usd.setVariant('', '/World/CrateA', 'finish', 'wood');
   assert.equal(choice(), 'wood');
   usd.setLayerMuted(session, true);
   assert.equal(choice(), 'metal');
@@ -123,7 +123,7 @@ test('mutes the session layer', () => {
 });
 
 test('writes lists in layer metadata as text', () => {
-  const { metadata } = JSON.parse(usd.specInfo('/sample/scene.usda', '/'));
+  const { metadata } = JSON.parse(usd.specInfo('/sample/scene.usda', '/', ''));
   assert.match(metadata.find((m) => m.key === 'subLayers').value, /^\[\.\/layers\/lighting\.usda, /);
 });
 
