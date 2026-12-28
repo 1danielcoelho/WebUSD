@@ -15,6 +15,10 @@ std::string addPrim(const std::string& layerId, const std::string& parent, const
 /// together, whatever the edit target is. References, relationships and
 /// connections to it are updated as well.
 std::string renamePrim(const std::string& layerId, const std::string& prim, const std::string& name);
+/// Moves a prim below another one, in the same way. It stays where it is in space
+/// at this time.
+std::string reparentPrim(const std::string& layerId, const std::string& prim, const std::string& parent,
+                         double time);
 std::string deletePrim(const std::string& prim);
 /// Removes what one layer says about a prim, and nothing else.
 std::string removePrim(const std::string& layerId, const std::string& prim);

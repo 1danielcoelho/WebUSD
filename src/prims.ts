@@ -1,6 +1,6 @@
 // Adding, renaming and deleting prims, as asked for by the tree and the keys.
 import { signal } from '@preact/signals';
-import { hierarchy, layer, say, selected, selectedSpec } from './app';
+import { hierarchy, layer, say, selected, selectedSpec, time } from './app';
 import { usd } from './core/client';
 import type { ReferenceKind } from './core/types';
 import { edit, editedLayer, placeOf, type Place } from './edits';
@@ -9,6 +9,15 @@ import { edit, editedLayer, placeOf, type Place } from './edits';
 export const renaming = signal<string | null>(null);
 /** Set while the user picks what to add. Holds the row to add it below. */
 export const adding = signal<{ below: string } | null>(null);
+/** Set while the user picks where a relationship should lead. */
+export const targeting = signal<{ on: Place; name: string; targets: string[]; isRelationship: boolean } | null>(null);
+/** Relationships that only make sense with one target. */
+const SINGLE = /^(material:binding|skel:(skeleton|animationSource)$|proxyPrim$)/;
+export function addTarget(to: NonNullable<typeof targeting.value>, path: string) {
+  const { on, name, targets } = to;
+  return edit({ kind: 'targets', ...on, name, targets: SINGLE.test(name) ? [path] : [...targets, path] });
+}
+
 /** Set while the user picks what a prim should reference. */
 export const referring = signal<{ on: Place; name: string } | null>(null);
 
@@ -36,6 +45,19 @@ export async function rename(name: string) {
   const row = renaming.value;
   renaming.value = null;
   if (at && at.row === row && name && name !== nameOf(row)) await edit({ kind: 'rename', ...at.rename, name });
+}
+/** The path of the row that is being dragged through the tree. */
+export const dragged = signal<string | null>(null);
+/** Moves the dragged prim, which is the selected one, below another row. */
+export async function reparent(to: string) {
+  const at = selectedPrim();
+  const row = dragged.value, id = layer.value;
+  dragged.value = null;
+  if (!at || at.row !== row || to === row) return;
+  const everywhere = !at.rename.layer;
+  const parent = id && everywhere && to !== '/' ? await usd.primFromSpec(id, to) : to;
+  if (!parent) return say('That prim is not part of the composed scene.', undefined, 'warning');
+  await edit({ kind: 'reparent', ...at.rename, to: parent, time: time.value });
 }
 export function remove() {
   const at = selectedPrim();

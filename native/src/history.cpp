@@ -5,6 +5,7 @@
 #include "pxr/usd/sdf/layerStateDelegate.h"
 #include "pxr/usd/sdf/schema.h"
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <map>
@@ -179,13 +180,32 @@ int lastStepIn(const std::string& layerId) {
 }
 
 Step gCurrent;
+
+/// Of the open group. Negative, to not collide with the gestures of the page.
+int gGroup = 0;
+int gLastGroup = 0;
+std::string gGroupLabel;
+
+/// More would only slow down the page. Older ones can still be undone.
+constexpr size_t kListed = 300;
+
+void writeStep(Json& j, const Step& s, bool isUndone) {
+    j.beginObj().kv("id", s.id).kv("label", s.label).key("layers").beginArr();
+    for (const auto& l : s.layers) j.val(l->GetIdentifier());
+    j.endArr();
+    if (isUndone) j.kv("undone", true);
+    j.key("saved").beginArr();
+    for (const auto& [layer, id] : gSaved) if (id == s.id) j.val(layer);
+    j.endArr().endObj();
+}
 }  // namespace
 
 Transaction::Transaction(const std::string& label, int gesture) : _gesture(gesture) {
     attach();
     gCurrent = Step();
-    gCurrent.label = label;
-    gCurrent.gesture = gesture;
+    if (gGroup) _gesture = gGroup;
+    gCurrent.label = gGroup ? gGroupLabel : label;
+    gCurrent.gesture = _gesture;
     gStep = &gCurrent;
 }
 
@@ -216,6 +236,32 @@ std::vector<std::string> Transaction::layers() const {
     return out;
 }
 
+void beginGroup(const std::string& label) {
+    gGroup = --gLastGroup;
+    gGroupLabel = label;
+}
+
+void endGroup(bool keep) {
+    const int group = gGroup;
+    gGroup = 0;
+    if (keep || !group || gDone.empty() || gDone.back().gesture != group) return;
+    undoStep();
+    gUndone.pop_back();
+}
+
+bool jumpToStep(int id) {
+    auto has = [&](const std::vector<Step>& steps) {
+        return std::any_of(steps.begin(), steps.end(), [&](const Step& s) { return s.id == id; });
+    };
+    if (has(gUndone)) {
+        while (gDone.empty() || gDone.back().id != id) redoStep();
+        return true;
+    }
+    if (id && !has(gDone)) return false;
+    while (!gDone.empty() && gDone.back().id != id) undoStep();
+    return true;
+}
+
 bool undoStep() { return move(gDone, gUndone); }
 bool redoStep() { return move(gUndone, gDone); }
 
@@ -230,6 +276,12 @@ void noteSaved(const std::string& id) { gSaved[id] = lastStepIn(id); }
 void writeHistory(Json& j) {
     j.kv("undo", gDone.empty() ? std::string() : gDone.back().label);
     j.kv("redo", gUndone.empty() ? std::string() : gUndone.back().label);
+    j.key("steps").beginArr();
+    for (size_t i = gDone.size() - std::min(gDone.size(), kListed); i < gDone.size(); ++i)
+        writeStep(j, gDone[i], false);
+    for (size_t i = 0; i < std::min(gUndone.size(), kListed); ++i)
+        writeStep(j, gUndone[gUndone.size() - 1 - i], true);
+    j.endArr();
     std::set<std::string> edited;
     for (const auto* list : {&gDone, &gUndone})
         for (const Step& s : *list)

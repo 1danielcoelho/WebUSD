@@ -32,8 +32,13 @@
 #include "pxr/usd/usd/resolveInfo.h"
 #include "pxr/usd/usd/schemaRegistry.h"
 #include "pxr/usd/usd/variantSets.h"
+#include "pxr/usd/usdGeom/gprim.h"
 #include "pxr/usd/usdGeom/imageable.h"
 #include "pxr/usd/usdGeom/metrics.h"
+#include "pxr/usd/usdGeom/subset.h"
+#include "pxr/usd/usdShade/material.h"
+#include "pxr/usd/usdShade/materialBindingAPI.h"
+#include "pxr/usd/usdShade/tokens.h"
 
 #include <algorithm>
 #include <functional>
@@ -691,6 +696,16 @@ std::string primInfo(const std::string& path, double t) {
         j.kv("visible", im.ComputeVisibility(time) != UsdGeomTokens->invisible);
         j.kv("purpose", im.ComputePurpose());
     }
+    // Lights and cameras could be bound to a material as well, to no effect.
+    static const std::set<TfToken> groups = {TfToken("Xform"), TfToken("Scope"), TfToken("SkelRoot"), TfToken("PointInstancer")};
+    if (p.IsA<UsdGeomGprim>() || p.IsA<UsdGeomSubset>() || groups.count(p.GetTypeName())) {
+        UsdRelationship binding;
+        const UsdShadeMaterial material = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(
+            UsdShadeTokens->allPurpose, &binding);
+        j.key("material").beginObj();
+        if (material) j.kv("path", material.GetPath().GetString()).kv("from", binding.GetPrim().GetPath().GetString());
+        j.endObj();
+    }
     j.key("apis").beginArr();
     for (const auto& a : p.GetAppliedSchemas()) j.val(a);
     j.endArr();
@@ -762,6 +777,7 @@ std::string primInfo(const std::string& path, double t) {
         SdfPathVector targets;
         r.GetTargets(&targets);
         j.beginObj().kv("name", r.GetName()).kv("authored", r.IsAuthored());
+        if (ownSpec(ownPath.AppendProperty(r.GetName()))) j.kv("own", true);
         for (const auto& spec : r.GetPropertyStack()) {
             if (!spec->HasField(SdfFieldKeys->TargetPaths)) continue;
             j.kv("layer", spec->GetLayer()->GetIdentifier());
@@ -796,6 +812,16 @@ std::string primInfo(const std::string& path, double t) {
     }
     j.endArr();
     j.endObj();
+    return j.out;
+}
+
+std::string materials() {
+    Json j;
+    j.beginArr();
+    int n = 0;
+    for (const UsdPrim& p : gStage->Traverse())
+        if (p.IsA<UsdShadeMaterial>() && n++ < 2000) j.val(p.GetPath().GetString());
+    j.endArr();
     return j.out;
 }
 
@@ -962,6 +988,7 @@ std::string specInfo(const std::string& id, const std::string& pathString,
     j.key("rels").beginArr();
     for (const auto& r : p->GetRelationships()) {
         j.beginObj().kv("name", r->GetName()).kv("authored", true);
+        if (own) j.kv("own", true);
         j.key("targets").beginArr();
         for (const auto& t : r->GetTargetPathList().GetAppliedItems()) j.val(t.GetString());
         j.endArr().endObj();

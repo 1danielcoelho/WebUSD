@@ -5,11 +5,18 @@
 #include "pxr/usd/sdf/assetPath.h"
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/primSpec.h"
+#include "pxr/usd/sdf/relationshipSpec.h"
 #include "pxr/usd/sdf/schema.h"
 #include "pxr/usd/sdf/types.h"
 #include "pxr/usd/sdf/usdFileFormat.h"
 #include "pxr/usd/usd/editContext.h"
+#include "pxr/usd/usd/relationship.h"
 #include "pxr/usd/usd/variantSets.h"
+#include "pxr/usd/usdShade/material.h"
+#include "pxr/usd/usdShade/materialBindingAPI.h"
+#include "pxr/usd/usdShade/tokens.h"
+
+#include <algorithm>
 
 // ---------------------------------------------------------------- text
 
@@ -183,9 +190,105 @@ std::string setVariant(const std::string& id, const std::string& path, const std
 }
 
 std::string undo() { return undoStep() ? done() : fail(""); }
+std::string jumpTo(int step) { return jumpToStep(step) ? done() : fail("This step is gone."); }
 std::string redo() { return redoStep() ? done() : fail(""); }
 
+// ---------------------------------------------------------------- targets
+
+std::string setTargets(const std::string& id, const std::string& primPath, const std::string& name,
+                       const std::vector<std::string>& targets) {
+    const Place at(id, primPath);
+    if (!at) return fail(at.why);
+    SdfPathVector paths;
+    for (const std::string& t : targets) {
+        const SdfPath p = SdfPath::IsValidPathString(t) ? SdfPath(t) : SdfPath();
+        if (!p.IsAbsolutePath() || !(p.IsPrimPath() || p.IsPropertyPath()))
+            return fail("“" + t + "” is not a path. It has to look like /World/Tree or /World/Tree.color.");
+        if (std::find(paths.begin(), paths.end(), p) == paths.end()) paths.push_back(p);
+    }
+    const TfToken key(name);
+    const SdfPath path = at.path.AppendProperty(key);
+    const UsdProperty prop = at.prim ? at.prim.GetProperty(key) : UsdProperty();
+    const SdfPropertySpecHandle spec = at.layer->GetPropertyAtPath(path);
+    if (at.prim ? !prop : !spec) return fail("There is no such property.");
+    const bool isRelationship = at.prim ? prop.Is<UsdRelationship>() : spec->GetSpecType() == SdfSpecTypeRelationship;
+    const TfToken field = isRelationship ? SdfFieldKeys->TargetPaths : SdfFieldKeys->ConnectionPaths;
+    Complaints complaints;
+    Transaction step((isRelationship ? "Set " : "Connect ") + name + " on " + at.path.GetName());
+    bool ok = true;
+    if (at.prim) {
+        UsdEditContext context(gStage, at.target);
+        ok = isRelationship ? prop.As<UsdRelationship>().SetTargets(paths)
+                            : prop.As<UsdAttribute>().SetConnections(paths);
+    } else if (isRelationship) {
+        auto list = at.layer->GetRelationshipAtPath(path)->GetTargetPathList();
+        list.ClearEditsAndMakeExplicit();
+        for (const SdfPath& p : paths) list.Add(p);
+    } else {
+        auto list = at.layer->GetAttributeAtPath(path)->GetConnectionPathList();
+        list.ClearEditsAndMakeExplicit();
+        for (const SdfPath& p : paths) list.Add(p);
+    }
+    if (!ok || !complaints.mark.IsClean())
+        return fail(complaints.take("These paths cannot be used in " + at.layer->GetDisplayName() + "."));
+    step.commit();
+    Answer answer;
+    if (at.prim)
+        for (const auto& s : prop.GetPropertyStack())
+            if (s->HasField(field)) {
+                if (s->GetLayer() != at.layer) answer.winner = s->GetLayer();
+                break;
+            }
+    return done(answer);
+}
+
+std::string bindMaterial(const std::string& path, const std::string& material) {
+    const Place at("", path);
+    if (!at) return fail(at.why);
+    const UsdShadeMaterial to(gStage->GetPrimAtPath(material.empty() ? SdfPath("/") : SdfPath(material)));
+    if (!material.empty() && !to) return fail("“" + material + "” is not a material.");
+    Complaints complaints;
+    Transaction step((to ? "Bind " + to.GetPrim().GetName().GetString() + " to " : "Unbind the material of ") +
+                     at.prim.GetName().GetString());
+    const TfToken name = UsdShadeTokens->materialBinding;
+    {
+        UsdEditContext context(gStage, at.target);
+        if (to) {
+            if (!UsdShadeMaterialBindingAPI::Apply(at.prim).Bind(to))
+                return fail(complaints.take("USD could not bind this."));
+        } else {
+            // First only what this layer says, then also what weaker ones do.
+            if (const auto spec = at.layer->GetPropertyAtPath(at.path.AppendProperty(name)))
+                at.layer->GetPrimAtPath(at.path)->RemoveProperty(spec);
+            SdfPathVector left;
+            if (const auto rel = at.prim.GetRelationship(name); rel && rel.GetTargets(&left) && !left.empty())
+                UsdShadeMaterialBindingAPI(at.prim).UnbindDirectBinding();
+        }
+    }
+    if (!complaints.mark.IsClean()) return fail(complaints.take(""));
+    step.commit();
+    Answer answer;
+    if (const auto rel = at.prim.GetRelationship(name))
+        for (const auto& s : rel.GetPropertyStack())
+            if (s->HasField(SdfFieldKeys->TargetPaths)) {
+                if (s->GetLayer() != at.layer) answer.winner = s->GetLayer();
+                break;
+            }
+    return done(answer);
+}
+
 // ---------------------------------------------------------------- reading
+
+std::string attributeType(const std::string& id, const std::string& prim, const std::string& name) {
+    const SdfPath path = SdfPath(prim).AppendProperty(TfToken(name));
+    if (id.empty()) {
+        const UsdAttribute attr = gStage->GetAttributeAtPath(path);
+        return attr ? attr.GetTypeName().GetAsToken().GetString() : "";
+    }
+    const SdfLayerHandle layer = SdfLayer::Find(id);
+    const auto spec = layer ? layer->GetAttributeAtPath(path) : SdfAttributeSpecHandle();
+    return spec ? spec->GetTypeName().GetAsToken().GetString() : "";
+}
 
 std::string valueText(const std::string& id, const std::string& primPath,
                       const std::string& name, double t) {

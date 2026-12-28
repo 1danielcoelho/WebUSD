@@ -39,8 +39,17 @@ std::string removeMetadata(const std::string& layerId, const std::string& prim,
 std::string setVariant(const std::string& layerId, const std::string& prim,
                        const std::string& set, const std::string& name);
 
+/// Sets where a relationship or the connections of an attribute lead. This
+/// replaces the whole list, whatever weaker layers say.
+std::string setTargets(const std::string& layerId, const std::string& prim, const std::string& name,
+                       const std::vector<std::string>& targets);
+/// Binds a composed prim to a material. An empty path takes that away.
+std::string bindMaterial(const std::string& prim, const std::string& material);
+
 std::string undo();
 std::string redo();
+/// Goes to the state right after a step, or to the first one for 0.
+std::string jumpTo(int step);
 /// Drops the history and the edit target.
 void forgetEdits();
 /// Writes the edit target, what can be undone, and the unsaved layers.
@@ -49,6 +58,8 @@ void writeEditState(Json& j);
 /// A value the way setValue() wants it, or null if it is too long to edit.
 std::string valueText(const std::string& layerId, const std::string& prim,
                       const std::string& name, double time);
+/// The type of an attribute, such as "float3[]", or "".
+std::string attributeType(const std::string& layerId, const std::string& prim, const std::string& name);
 /// The time samples in one layer, as they are written there.
 std::string timeSamples(const std::string& layerId, const std::string& prim, const std::string& name);
 

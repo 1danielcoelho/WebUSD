@@ -14,6 +14,16 @@ export interface LayerNode {
   children: LayerNode[];
 }
 
+export interface Step {
+  id: number;
+  label: string;
+  /** The layers that it changed. */
+  layers: string[];
+  undone?: boolean;
+  /** Layers whose files have everything up to here. */
+  saved: string[];
+}
+
 export interface Layers {
   /** Session layer, then root layer, each with its sublayers, strongest first. */
   stack: LayerNode[];
@@ -27,6 +37,8 @@ export interface Layers {
   /** What can be undone and redone, or "". */
   undo: string;
   redo: string;
+  /** Everything that was done, and then what was undone, in the order of doing it. */
+  steps: Step[];
   /** Layers with changes that are in no file yet. */
   unsaved: string[];
 }
@@ -47,7 +59,8 @@ export type Edit =
   | { kind: 'addPrim'; layer: string | null; prim: string; name: string; type: string; asset?: string }
   /** Without a layer, renames it everywhere. With one, only in there. */
   | { kind: 'rename'; layer: string | null; prim: string; name: string }
-  /** The same goes for this. */
+  /** Moves it below another one. The same goes for this and the next. */
+  | { kind: 'reparent'; layer: string | null; prim: string; to: string; time: number }
   | { kind: 'delete'; layer: string | null; prim: string }
   /** `asset` is a full path, or what USD should look for. `path` is a prim in there. */
   | { kind: 'addReference'; layer: string | null; prim: string; list: ReferenceKind; asset: string; path: string }
@@ -58,7 +71,13 @@ export type Edit =
    * A move is rounded to about `step`. All but the factors are in stage space.
    */
   | { kind: 'transform'; layer: null; prim: string; tool: TransformTool; by: number[]; step: number; time: number }
+  /** Sets the whole list of a relationship, or the connections of an attribute. */
+  | { kind: 'targets'; layer: string | null; prim: string; name: string; targets: string[] }
+  /** Without a material, takes away the one it has. */
+  | { kind: 'bind'; layer: null; prim: string; material: string }
   | { kind: 'undo' }
+  /** Goes to the state right after a step, or before all of them for 0. */
+  | { kind: 'jump'; step: number }
   | { kind: 'redo' };
 
 export interface EditResult {
@@ -180,7 +199,7 @@ export interface AttrInfo {
   own?: boolean;
   keyed?: boolean;
 }
-export interface RelInfo { name: string; authored: boolean; layer?: string; targets: string[] }
+export interface RelInfo { name: string; authored: boolean; layer?: string; own?: boolean; targets: string[] }
 export interface Opinion { arc: string; layer: string; path: string }
 
 /** The references or payloads that one layer gives to a prim. */
@@ -208,6 +227,8 @@ export interface PrimInfo {
   visible?: boolean;
   purpose?: string;
   apis?: string[];
+  /** The bound material and the prim that has the binding, for what can have one. */
+  material?: { path?: string; from?: string };
   stack?: Opinion[];
 }
 

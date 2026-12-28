@@ -1,21 +1,9 @@
-// The console at the bottom of the window: what USD and the page had to say.
+// The console: what USD and the page had to say, and a line to type commands into.
 import { useComputed, useSignal } from '@preact/signals';
-import { useLayoutEffect, useRef } from 'preact/hooks';
-import { focusLayer, layer, selectRow } from '../app';
-import { clearLog, consoleOpen, entries, showConsole, unseen } from '../log';
-import { Icon } from './icons';
-
-export function ConsoleButton() {
-  const n = unseen.value.length;
-  const bad = unseen.value.some((e) => e.level === 'error');
-  return (
-    <button class="console-button" aria-pressed={consoleOpen.value}
-      title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'What USD and this page have to say'}
-      onClick={() => showConsole(!consoleOpen.value)}>
-      Console{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}
-    </button>
-  );
-}
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { focusLayer, layer, phase, selectRow } from '../app';
+import { runScript } from '../edits';
+import { clearLog, entries } from '../log';
 
 /** Selects a prim in the composed scene. */
 async function goTo(prim: string) {
@@ -23,10 +11,59 @@ async function goTo(prim: string) {
   void selectRow(prim);
 }
 
+const LAST = 'commands';
+/** What was typed before, oldest first. */
+const typed: string[] = JSON.parse(localStorage.getItem(LAST) ?? '[]');
+
+/** The line to type into. Shift+Enter makes more of them, up and down go through the last ones. */
+function Prompt() {
+  const text = useSignal('');
+  const at = useSignal(typed.length);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  });
+  const run = () => {
+    const code = text.value.trim();
+    if (!code) return;
+    if (typed.at(-1) !== code) typed.push(code);
+    typed.splice(0, typed.length - 50);
+    localStorage.setItem(LAST, JSON.stringify(typed));
+    at.value = typed.length;
+    text.value = '';
+    void runScript(code);
+  };
+  const recall = (e: KeyboardEvent, by: number) => {
+    const el = box.current!;
+    // In between, the arrows move through the lines of this one.
+    if (by < 0 ? el.value.slice(0, el.selectionStart).includes('\n') : el.value.slice(el.selectionEnd).includes('\n')) return;
+    const next = Math.min(Math.max(at.value + by, 0), typed.length);
+    e.preventDefault();
+    if (next === at.value) return;
+    at.value = next;
+    text.value = typed[next] ?? '';
+  };
+  return (
+    <label class="prompt"><span aria-hidden="true">›</span>
+      <textarea ref={box} rows={1} spellcheck={false} autocomplete="off" aria-label="Command" value={text.value}
+        disabled={phase.value !== 'ready'}
+        placeholder={phase.value === 'ready' ? 'move(selected, [0, 1, 0])   help() lists all commands' : 'Open a scene to run commands'}
+        onInput={(e) => { text.value = e.currentTarget.value; }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); run(); }
+          else if (e.key === 'ArrowUp') recall(e, -1);
+          else if (e.key === 'ArrowDown') recall(e, 1);
+          else if (e.key === 'Escape') e.currentTarget.blur();
+        }} /></label>
+  );
+}
+
 export function Console() {
   const problems = useSignal(false);
   const filter = useSignal('');
-  const height = useSignal(200);
   const list = useRef<HTMLOListElement>(null);
   /** Stays at the end as long as the user does not scroll away from it. */
   const atEnd = useRef(true);
@@ -38,22 +75,12 @@ export function Console() {
   useLayoutEffect(() => {
     if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight;
   });
-  if (!consoleOpen.value) return null;
 
   const copy = () => void navigator.clipboard.writeText(shown.value.map((e) =>
     [e.time.toLocaleTimeString(), e.level, e.from, e.text, e.prim].filter(Boolean).join('  ')).join('\n'));
-  const resize = (e: PointerEvent) => {
-    const el = e.currentTarget as HTMLElement;
-    const from = e.clientY + height.value;
-    el.setPointerCapture(e.pointerId);
-    el.onpointermove = (m) => { height.value = Math.min(Math.max(from - m.clientY, 80), innerHeight * 0.8); };
-    el.onlostpointercapture = () => { el.onpointermove = null; };
-  };
   return (
-    <section class="console" aria-label="Console" style={{ height: `${height.value}px` }}>
-      <div class="splitter across" onPointerDown={resize} />
+    <div class="console">
       <header>
-        <h2>Console</h2>
         <input type="search" placeholder="Filter" aria-label="Filter the console" value={filter.value}
           onInput={(e) => { filter.value = e.currentTarget.value; }} />
         <label><input type="checkbox" checked={problems.value}
@@ -61,7 +88,6 @@ export function Console() {
         <span class="space" />
         <button onClick={copy}>Copy</button>
         <button onClick={clearLog}>Clear</button>
-        <button class="icon-button" aria-label="Close the console" onClick={() => showConsole(false)}><Icon name="close" /></button>
       </header>
       <ol ref={list} onScroll={({ currentTarget: el }) => {
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
@@ -74,6 +100,7 @@ export function Console() {
         </li>)}
         {!shown.value.length && <li class="none">{entries.value.length ? 'Nothing matches.' : 'Nothing so far.'}</li>}
       </ol>
-    </section>
+      <Prompt />
+    </div>
   );
 }

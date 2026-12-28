@@ -1,6 +1,6 @@
 // Changes to the scene. They live in memory; saving.ts puts them into files.
 import { computed } from '@preact/signals';
-import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, revision, say, targetFollows, toast } from './app';
+import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, revision, say, selected, selectRow, targetFollows, time, toast } from './app';
 import { usd } from './core/client';
 import type { Edit, EditResult, LayerNode } from './core/types';
 import { log } from './log';
@@ -53,9 +53,9 @@ async function run(e: Edit, gesture = 0): Promise<EditResult> {
   await change(async () => {
     const { stage, ...rest } = await usd.edit(e, gesture);
     result = rest;
-    if (!stage || (e.kind !== 'addPrim' && e.kind !== 'rename')) return stage;
+    if (!stage || (e.kind !== 'addPrim' && e.kind !== 'rename' && e.kind !== 'reparent')) return stage;
     const { prim, spec } = rest;
-    if (e.kind === 'rename') noteRenamed(e.prim, (prim ?? spec)!);
+    if (e.kind !== 'addPrim') noteRenamed(e.prim, (prim ?? spec)!);
     return { ...stage, goTo: { prim, spec } };
   });
   return result;
@@ -69,6 +69,8 @@ export async function edit(e: Edit): Promise<EditResult> {
   const result = await run(e);
   if (result.ok && e.kind === 'undo') log('info', `Undid: ${undoing}`);
   else if (result.ok && e.kind === 'redo') log('info', `Redid: ${redoing}`);
+  else if (result.ok && e.kind === 'jump')
+    log('info', layers.value!.undo ? `Went to: ${layers.value!.undo}` : 'Went back to the start');
   else finish(e, result);
   if (result.error && !SHOWS_ERRORS.has(e.kind)) say(result.error, e.kind === 'delete' && !e.layer
     ? { label: 'Deactivate it instead', run: () => void edit({ kind: 'metadata', layer: null, prim: e.prim, key: 'active', text: 'false' }) }
@@ -76,7 +78,7 @@ export async function edit(e: Edit): Promise<EditResult> {
   return result;
 }
 /** Edits from places that show by themselves what is wrong. */
-const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addReference']);
+const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addReference', 'targets']);
 
 /** "a", "a and b" or "a, b and c". */
 const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
@@ -85,6 +87,7 @@ const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, 
 function finish(e: Edit, result: EditResult) {
   if (!result.ok) return;
   const to = 'text' in e ? ` to ${e.text.length > 80 ? e.text.slice(0, 80) + '…' : e.text || '""'}`
+    : e.kind === 'targets' ? ` to ${e.targets.join(', ') || 'nothing'}`
     : e.kind === 'variant' ? ` to ${e.name || 'none'}` : result.value ? `: ${result.value}` : '';
   const where = ('layer' in e && e.layer) || layers.value!.target;
   const places = listOf((result.layers ?? [where]).map(nameOf));
@@ -92,7 +95,7 @@ function finish(e: Edit, result: EditResult) {
     { from: 'Edit', prim: result.prim ?? ('layer' in e && !e.layer && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
   // More than what the user would expect.
   if (result.layers?.some((l) => l !== layers.value!.target))
-    toast.value = { text: `${e.kind === 'rename' ? 'Renamed' : 'Deleted'} in ${places}.`, action: { label: 'Undo', run: undo } };
+    toast.value = { text: `${e.kind === 'rename' ? 'Renamed' : e.kind === 'delete' ? 'Deleted' : 'Moved'} in ${places}.`, action: { label: 'Undo', run: undo } };
   explain(e, result);
 }
 
@@ -171,3 +174,18 @@ export class Gesture {
 
 export const undo = () => { if (layers.value?.undo) void edit({ kind: 'undo' }); };
 export const redo = () => { if (layers.value?.redo) void edit({ kind: 'redo' }); };
+export const jump = (step: number) => void edit({ kind: 'jump', step });
+
+/** Runs what was typed into the console, and prints what comes of it. */
+export async function runScript(code: string) {
+  toast.value = null;
+  log('info', code, { from: 'You' });
+  await change(async () => {
+    const { stage, error, output, selected: prim, renamed } = await usd.script(code, { selected: selected.value, time: time.value });
+    for (const text of output) log('info', text, { from: 'Script' });
+    if (error) log('error', error, { from: 'Script' });
+    for (const [from, to] of renamed) noteRenamed(from, to);
+    if (!stage && prim) void selectRow(prim);
+    return stage && { ...stage, goTo: prim ? { prim } : undefined };
+  });
+}

@@ -8,10 +8,11 @@ import {
 } from '../app';
 import { redo, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
+import { drawer, toggleDrawer } from '../log';
 import { save, unsaved } from '../saving';
 import { remove, startRename } from '../prims';
 import { AddDialogs } from './AddPrim';
-import { Console, ConsoleButton } from './Console';
+import { Drawer } from './Drawer';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
@@ -60,6 +61,9 @@ function TopBar() {
         <hr />
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
         <button onClick={() => viewport.frame(null)}>Frame everything <kbd>A</kbd></button>
+        <hr />
+        <Check label="Console" value={drawer.value === 'console'} set={() => toggleDrawer('console')} />
+        <Check label="History" value={drawer.value === 'history'} set={() => toggleDrawer('history')} />
       </Menu>
       <Menu label="Options">
         <Check label="Always send edits to the selected layer" value={targetFollows.value} set={setTargetFollows} />
@@ -75,7 +79,6 @@ function TopBar() {
       {n > 0 && <button class="primary save" title={unsaved.value.map(shortPath).join('\n')}
         onClick={() => void save()}>Save {n === 1 ? '1 layer' : `${n} layers`}</button>}
       {progress.value && <span class="progress" role="status">{progress.value}</span>}
-      <ConsoleButton />
       </div>
     </header>
   );
@@ -256,6 +259,8 @@ export function App() {
       else if (e.key === '?') help.value = 'controls';
       else if (e.key === 'f') viewport.frame(selected.value);
       else if (e.key === 'a') viewport.frame(null);
+      // The key above Tab, whatever is printed on it.
+      else if (e.code === 'Backquote') { e.preventDefault(); toggleDrawer('console'); }
       else if (e.key === 'F2') startRename();
       else if (e.key === 'Delete' && !popup) remove();
       else if (toolKey(e.key)) return;
@@ -295,7 +300,7 @@ export function App() {
         </div>
         {ready && <Timeline />}
       </main>
-      <Console />
+      <Drawer />
       <SceneChoice />
       <AddDialogs />
       <Help />

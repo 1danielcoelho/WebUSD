@@ -15,7 +15,8 @@ export interface Entry {
 
 const LIMIT = 2000;
 export const entries = signal<Entry[]>([]);
-export const consoleOpen = signal(false);
+/** The panel at the bottom of the window. */
+export const drawer = signal<'console' | 'history' | null>(null);
 /** The last entry that the user could see. */
 const seen = signal(0);
 let nextId = 1;
@@ -25,7 +26,7 @@ const said = new Set<string>();
 export function log(level: Level, text: string, about: { from?: string; prim?: string } = {}) {
   const entry = { id: nextId++, time: new Date(), level, text, ...about };
   entries.value = [...entries.value.slice(1 - LIMIT), entry];
-  if (consoleOpen.peek()) seen.value = entry.id;
+  if (drawer.peek() === 'console') seen.value = entry.id;
 }
 /** Says something about the open scene, unless it was said before. */
 export function logOnce(level: Level, text: string, about: { from?: string; prim?: string } = {}) {
@@ -41,9 +42,10 @@ export const startOver = () => said.clear();
 export const unseen = computed(() =>
   entries.value.filter((e) => e.id > seen.value && e.level !== 'info'));
 
-export function showConsole(open: boolean) {
-  consoleOpen.value = open;
-  seen.value = nextId - 1;
+/** Opens a panel, or closes it if it is the open one. */
+export function toggleDrawer(which: 'console' | 'history') {
+  if (which === 'console' || drawer.value === 'console') seen.value = nextId - 1;
+  drawer.value = drawer.value === which ? null : which;
 }
 export const clearLog = () => { entries.value = []; };
 

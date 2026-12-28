@@ -202,3 +202,145 @@ test('random changes to prims can all be undone and redone', () => {
     assert.deepEqual(all(), states[i], `redo of step ${i}`);
   }
 });
+
+const reparent = (...a) => JSON.parse(usd.reparentPrim(...a));
+const worldOf = (path, time = 1) => JSON.parse(usd.buildScene(time)).items.find((i) => i.path === path).matrix;
+const near = (a, b, why) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 1e-4, `${why}\n got ${a}\nwant ${b}`));
+
+test('moves prims to another parent, in place and with what points there', () => {
+  const before = all();
+  // A crate that is moved and turned, and a ball with keys.
+  const ball = worldOf('/World/Ball', 30);
+  const result = reparent('', '/World/Ball', '/World/CrateA', 30);
+  assert.ok(result.ok, result.error);
+  assert.equal(result.prim, '/World/CrateA/Ball');
+  near(worldOf('/World/CrateA/Ball', 30), ball, 'with keys');
+  assert.match(text(ANIMATION), /xformOpOrder = \["xformOp:transform:parent", "xformOp:translate"\]/);
+  // Further on, the extra op is used again.
+  assert.ok(reparent('', '/World/CrateA/Ball', '/World/CrateB', 30).ok);
+  near(worldOf('/World/CrateB/Ball', 30), ball, 'a second time');
+  assert.equal(text(ANIMATION).match(/transform:parent = /g).length, 1);
+  usd.undo();
+  undoes(before);
+  // Usual ops stay the only ones.
+  const box = worldOf('/World/CrateB/Box');
+  assert.ok(reparent('', '/World/CrateB', '/World/CrateA', 1).ok);
+  near(worldOf('/World/CrateA/CrateB/Box'), box, 'usual ops');
+  assert.doesNotMatch(text(LAYOUT), /transform:parent/);
+  undoes(before);
+  assert.ok(reparent('', '/World/Looks', '/World/Lights', 1).ok);
+  assert.match(text(LAYOUT) + text(ROOT), /<\/World\/Lights\/Looks\//);
+  undoes(before);
+  assert.equal(reparent('', '/World/Ball', '/', 1).prim, '/Ball');
+  undoes(before);
+  assert.match(reparent('', '/World/CrateA', '/World/CrateA/Box', 1).error, /below itself/);
+  assert.match(reparent('', '/World/Ball', '/World', 1).error, /already is there/);
+  assert.match(reparent('', '/World/CrateA/Box', '/World', 1).error, /only be moved in there/);
+  assert.equal(reparent(LAYOUT, '/World/CrateA', '/', 1).spec, '/CrateA');
+  undoes(before);
+});
+
+test('keeps things in place whatever ops they have', () => {
+  const ops = {
+    none: '',
+    translate: 'double3 xformOp:translate = (1, 2, 3)\n uniform token[] xformOpOrder = ["xformOp:translate"]',
+    mirrored: 'float3 xformOp:scale = (-1, 1, 2)\n uniform token[] xformOpOrder = ["xformOp:scale"]',
+    zyx: 'float3 xformOp:rotateZYX = (10, 20, 30)\n float3 xformOp:scale = (1, 2, 3)\n uniform token[] xformOpOrder = ["xformOp:rotateZYX", "xformOp:scale"]',
+    matrix: 'matrix4d xformOp:transform = ((1,0,0,0),(0,0,1,0),(0,-1,0,0),(3,4,5,1))\n uniform token[] xformOpOrder = ["xformOp:transform"]',
+    pivot: 'float3 xformOp:translate:pivot = (1, 1, 1)\n float3 xformOp:rotateXYZ = (10, 20, 30)\n uniform token[] xformOpOrder = ["xformOp:translate:pivot", "xformOp:rotateXYZ", "!invert!xformOp:translate:pivot"]',
+  };
+  const parents = { plain: 'double3 xformOp:translate = (5, 6, 7)\n float3 xformOp:rotateXYZ = (30, -50, 70)\n float3 xformOp:scale = (2, 2, 2)',
+    skewed: 'double3 xformOp:translate = (5, 6, 7)\n float3 xformOp:rotateXYZ = (30, -50, 70)\n float3 xformOp:scale = (1, 2, -3)' };
+  for (const [kind, parent] of Object.entries(parents)) for (const [name, op] of Object.entries(ops)) {
+    usd.closeStage();
+    usd.FS.mkdirTree('/t');
+    usd.FS.writeFile('/t/keep.usda', `#usda 1.0\ndef Cube "Box" {\n ${op}\n}\ndef Xform "P" {\n ${parent}\n uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]\n}\n`);
+    open(usd, '/t/keep.usda', { keep: true });
+    const was = worldOf('/Box'), file = text('/t/keep.usda');
+    assert.ok(reparent('', '/Box', '/P', NaN).ok);
+    near(worldOf('/P/Box'), was, `${name} below ${kind}`);
+    assert.ok(reparent('', '/P/Box', '/', NaN).ok);
+    near(worldOf('/Box'), was, `${name} back from ${kind}`);
+    usd.undo();
+    usd.undo();
+    assert.equal(text('/t/keep.usda'), file);
+  }
+});
+
+test('changes where relationships and connections lead', () => {
+  const before = all();
+  const targets = (path, name, list, layer = '') => JSON.parse(usd.setTargets(layer, path, name, list));
+  const rel = () => prim('/World/Floor').rels.find((r) => r.name === 'material:binding');
+  const had = rel().targets;
+  assert.ok(targets('/World/Floor', 'material:binding', ['/World/Ball']).ok);
+  assert.deepEqual(rel().targets, ['/World/Ball']);
+  assert.equal(rel().own, true);
+  undoes(before);
+  assert.deepEqual(rel().targets, had);
+  assert.match(targets('/World/Floor', 'material:binding', ['Ball']).error, /is not a path/);
+  assert.match(targets('/World/Floor', 'nothing', ['/World']).error, /no such property/);
+  // A layer below the one that sets it has no say.
+  usd.setTargets('', '/World/Floor', 'material:binding', ['/World/Ball']);
+  usd.setTarget(LAYOUT);
+  assert.equal(targets('/World/Floor', 'material:binding', ['/World']).winner, ROOT);
+  usd.undo();
+  usd.setTarget(ROOT);
+  undoes(before);
+  assert.ok(targets('/Crate/Looks/Wood', 'outputs:surface', [], CRATE).ok);
+  assert.match(text(CRATE), /outputs:surface.connect = None/);
+  undoes(before);
+});
+
+test('binds materials', () => {
+  const before = all();
+  const all_ = JSON.parse(usd.materials());
+  assert.ok(all_.length > 1, String(all_));
+  const bind = (path, to) => JSON.parse(usd.bindMaterial(path, to));
+  assert.deepEqual(prim('/World/Ball').material, {});
+  assert.ok(bind('/World/Ball', all_[0]).ok);
+  assert.deepEqual(prim('/World/Ball').material, { path: all_[0], from: '/World/Ball' });
+  assert.match(text(ROOT), /prepend apiSchemas = \["MaterialBindingAPI"\]/);
+  assert.ok(bind('/World/Ball', '').ok);
+  assert.deepEqual(prim('/World/Ball').material, {});
+  usd.undo();
+  undoes(before);
+  // Taking away what a weaker layer says needs an opinion against it.
+  assert.ok(prim('/World/Floor').material.path);
+  assert.ok(bind('/World/Floor', '').ok);
+  assert.deepEqual(prim('/World/Floor').material, {});
+  undoes(before);
+  assert.match(bind('/World/Ball', '/World').error, /not a material/);
+});
+
+test('lists the steps, jumps between them, and groups them', () => {
+  const steps = () => JSON.parse(usd.layers()).steps;
+  const before = all();
+  const states = [before];
+  for (const name of ['A', 'B', 'C']) { add('', '/World', name, 'Cube', ''); states.push(all()); }
+  usd.markSaved(ROOT);
+  add('', '/World', 'D', 'Cube', '');
+  states.push(all());
+  assert.deepEqual(steps().map((s) => s.label), ['Add A', 'Add B', 'Add C', 'Add D']);
+  assert.deepEqual(steps()[2].saved, [ROOT]);
+  const ids = steps().map((s) => s.id);
+  for (const to of [1, 3, 0, 4, 2]) {
+    assert.ok(JSON.parse(usd.jumpTo(to ? ids[to - 1] : 0)).ok);
+    assert.deepEqual(all(), states[to], `step ${to}`);
+    assert.deepEqual(steps().map((s) => s.id), ids);
+    assert.deepEqual(steps().map((s) => !!s.undone), ids.map((_, i) => i >= to));
+  }
+  assert.match(JSON.parse(usd.jumpTo(999)).error, /gone/);
+  usd.jumpTo(0);
+  usd.beginGroup('A script');
+  add('', '/World', 'A', 'Cube', '');
+  rename('', '/World/A', 'B');
+  usd.endGroup(true);
+  usd.beginGroup('One that fails');
+  add('', '/World', 'C', 'Cube', '');
+  rename('', '/World/C', 'D');
+  usd.endGroup(false);
+  assert.deepEqual(steps().map((s) => [s.label, !!s.undone]), [['A script', false]]);
+  assert.ok(kids('/World').includes('B') && !kids('/World').includes('D'));
+  usd.undo();
+  assert.deepEqual(all(), before);
+});

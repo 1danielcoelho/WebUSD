@@ -16,16 +16,15 @@ picture is drawn by a small three.js renderer and only approximates usdview.
 - Draws meshes, basic shapes, curves, points, instances, skinned meshes and blend
   shapes, with UsdPreviewSurface materials, UsdLux lights, cameras and animation.
 
-Not supported yet: moving prims to another parent, editing relationships, MaterialX,
-subdivision (the control cage is drawn), UDIMs beyond the first tile, NURBS,
-volumes, nested point instancers, and custom asset resolvers.
+Not supported yet: MaterialX, subdivision (the control cage is drawn), UDIMs beyond
+the first tile, NURBS, volumes, nested point instancers, and custom asset resolvers.
 
 ## Editing
 
 The pencil in the layer list marks the layer that edits go to, whichever layer you
 are looking at. It can be any layer, also a referenced one. With *Options > Always send
 edits to the selected layer*, it follows along. Attribute values, keys, metadata,
-variants, references, payloads and whether a prim is active can be changed. If a
+variants, references, payloads, relationships, materials and whether a prim is active can be changed. If a
 stronger layer hides an edit, the page says so.
 
 The handles in the 3D view move, rotate and scale the selected prim (W, E, R, and Q for
@@ -34,11 +33,13 @@ those are, and only add one if none fits.
 
 The + next to the search adds prims, also from a file. Renaming (F2) and deleting (Del)
 in the composed scene is the exception to the pencil: they change every layer that
-mentions the prim, and whatever points to it. While you look at the layer with the
+mentions the prim, and whatever points to it. So does dragging a prim below another one
+in the hierarchy, which also keeps it where it is in the scene. While you look at the layer with the
 pencil, deleting only takes the prim out of that one.
 
 Undo works for whatever changes a layer, because it is recorded inside of USD (see
-`native/src/history.h`).
+`native/src/history.h`). *History*, at the bottom of the window, lists all steps. A click
+on one goes back or forth to it.
 
 Nothing is written until you save. In Chrome and Edge, a scene opened from a file or
 folder is then saved in place, each layer in the format it has. The page asks first,
@@ -47,7 +48,22 @@ changed layers are downloaded, several of them as a .zip. USD drops `#` comments
 the text files it writes.
 
 *File > Reload from disk* picks up what other programs changed, and keeps the
-selection and the view. The console lists what USD complains about and what was edited.
+selection and the view.
+
+## Console
+
+The console lists what USD complains about and what was edited. It also runs JavaScript,
+with commands for the scene that work like the edits in the page:
+
+```js
+for (const p of prims('', 'Sphere')) set(p + '.radius', get(p + '.radius') * 2)
+
+const row = add('Xform', '/World', 'Row')
+for (let i = 0; i < 5; i++) move(add('Cube', row), [i * 3, 0, 0])
+```
+
+`help()` lists the commands. A run is one step to undo, and changes nothing if it fails.
+The page cannot stop a script that never ends, so save before you try a risky loop.
 
 ## Opening scenes
 
@@ -81,7 +97,8 @@ Chrome, after `npm run build` and with `npm run preview` running.
 | `src/viewport/` | The three.js renderer |
 | `src/hierarchy.ts` | The rows of the hierarchy panel, folding and search |
 | `src/edits.ts`, `src/saving.ts` | Changing layers, and putting them into files |
-| `src/gizmo.ts`, `src/prims.ts` | Moving prims by hand, and adding, renaming and deleting them |
+| `src/gizmo.ts`, `src/prims.ts` | Moving prims by hand, and adding, renaming, reparenting and deleting them |
+| `src/core/script.ts` | The commands of the console |
 | `src/log.ts` | What the console lists |
 | `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
 | `tools/make_sample.py` | Writes the sample scene |

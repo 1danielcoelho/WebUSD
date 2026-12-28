@@ -557,7 +557,7 @@ await Promise.all([
   check('console and cameras', async (t) => {
     await t.page.goto(URL_ + '?url=sample/scene.usda');
     await t.ready();
-    await t.click('Console', '.top');
+    await t.click('Console', '.bottom nav');
     await t.until(() => /Opened/.test(document.querySelector('.console ol')?.textContent));
     await t.row('/World/Ball');
     await t.about('Selected prim', 'Ball');
@@ -575,6 +575,99 @@ await Promise.all([
     assert.ok(await shot() !== shown);
     await t.click('Cameras', '.top', 'label');
     assert.ok(await shot() === shown);
+  }),
+  check('running commands, and the history', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    // The key above Tab opens the console, ready to type. The same button closes it.
+    await t.page.keyboard.press('Backquote');
+    await t.until(() => document.activeElement?.matches('.prompt textarea'));
+    const run = async (code) => {
+      await t.page.focus('.prompt textarea');
+      await t.page.keyboard.type(code);
+      await t.page.keyboard.press('Enter');
+      await t.ready();
+    };
+    const says = (what) => t.page.waitForFunction((what) => document.querySelector('.console ol').textContent.includes(what), {}, what);
+    await run("add('Cube', '/World', 'Tower'); move('/World/Tower', [0, 3, 0]); select('/World/Tower')");
+    await t.about('Selected prim', 'Tower');
+    await run("get('/World/Tower.xformOp:translate')");
+    await says('[0,3,0]');
+    await run("rename('/World/Tower', 'Oops'); nonsense");
+    await says('nonsense is not defined');
+    await t.about('Selected prim', 'Tower');
+    // Up brings the last ones back.
+    await t.page.keyboard.press('ArrowUp');
+    await t.page.keyboard.press('ArrowUp');
+    assert.match(await t.page.$eval('.prompt textarea', (e) => e.value), /^get\(/);
+    await t.page.keyboard.press('ArrowDown');
+    await t.page.keyboard.press('ArrowDown');
+    assert.equal(await t.page.$eval('.prompt textarea', (e) => e.value), '');
+
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.type('radius', '0.6');
+    await t.ready();
+    await t.click('History', '.bottom nav');
+    const steps = () => t.page.$$eval('.history button', (all) => all.map((b) =>
+      (b.classList.contains('undone') ? '-' : '') + (b.getAttribute('aria-current') ? '>' : '') + b.querySelector('.cut').textContent.slice(0, 10)));
+    assert.deepEqual(await steps(), ['Opened sce', "Run add('C", '>Set radius']);
+    await t.click('Opened', '.history');
+    await t.until(() => document.querySelectorAll('.history .undone').length === 2);
+    await t.ready();
+    assert.deepEqual(await steps(), ['>Opened sce', "-Run add('C", '-Set radius']);
+    assert.ok(!(await t.text('.row-name')).includes('Tower'));
+    await t.click('Run', '.history');
+    await t.until(() => document.querySelectorAll('.history .undone').length === 1);
+    await t.ready();
+    assert.ok((await t.text('.row-name')).includes('Tower'));
+    await t.click('History', '.bottom nav');
+    assert.equal(await t.page.$('.drawer'), null);
+  }),
+  check('dragging prims, materials and relationships', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    const middle = (selector) => t.page.$eval(selector, (e) => {
+      const r = e.getBoundingClientRect();
+      return [r.x + r.width / 2, r.y + r.height / 2];
+    });
+    const drag = async (path, to) => {
+      const from = await middle(`.row[title="${path}"]`);
+      await t.page.mouse.move(...from);
+      await t.page.mouse.down();
+      await t.page.mouse.move(from[0] + 8, from[1] + 8, { steps: 3 });
+      await t.page.mouse.move(...await middle(to), { steps: 6 });
+      await t.page.mouse.up();
+      await t.ready();
+    };
+    const picture = async () => (await (await t.page.$('.canvas')).screenshot()).toString('base64');
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await drag('/World/Ball', '.row[title="/World/Lights"]');
+    await t.page.waitForSelector('.row[title="/World/Lights/Ball"][aria-selected=true]');
+    await t.press('z');
+    await t.page.waitForSelector('.row[title="/World/Ball"][aria-selected=true]');
+    await t.ready();
+
+    const before = await picture();
+    const materials = await t.page.$$eval('[aria-label="Material"] option', (all) => all.map((o) => o.value).filter(Boolean));
+    const bound = await t.page.$eval('[aria-label="Material"]', (e) => e.value);
+    const other = materials.find((m) => m !== bound);
+    await t.page.select('[aria-label="Material"]', other);
+    await t.page.waitForFunction((m) => [...document.querySelectorAll('.targets .path-link')].some((l) => l.textContent === m), {}, other);
+    await t.ready();
+    assert.ok(await picture() !== before, 'the other material shows');
+    // The same by hand: out, and in again from the list of prims.
+    await t.page.click(`[aria-label="Take ${other} out"]`);
+    await t.until(() => !document.querySelector('.targets .path-link'));
+    await t.ready();
+    await t.click('Choose', '.targets');
+    await t.page.waitForSelector('.dialog .choices button');
+    await t.page.type('.dialog input', other);
+    await t.page.keyboard.press('Enter');
+    await t.page.waitForFunction((m) => [...document.querySelectorAll('.targets .path-link')].some((l) => l.textContent === m), {}, other);
+    await t.ready();
+    assert.equal(await t.page.$('.dialog'), null);
   }),
   check('playback', async (t) => {
     await t.page.goto(URL_ + '?url=sample/scene.usda');

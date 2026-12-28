@@ -1,12 +1,13 @@
-// The dialogs that add a prim, or a reference to a prim.
+// The dialogs that add a prim, a reference to a prim, or the target of a relationship.
 import { useSignal } from '@preact/signals';
 import { useEffect } from 'preact/hooks';
 import { layer, layerNames, target } from '../app';
+import { usd } from '../core/client';
 import { ancestors } from '../core/paths';
 import type { ReferenceKind } from '../core/types';
 import { editedLayer } from '../edits';
 import { usdFiles } from '../files/intake';
-import { add, adding, addReference, referring } from '../prims';
+import { add, adding, addReference, addTarget, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { Dialog } from './Popups';
 
@@ -121,7 +122,57 @@ function AddReference() {
   );
 }
 
+/** Asks for a prim or property that a relationship or a connection leads to. */
+function AddTarget() {
+  const about = targeting.value!;
+  const text = useSignal('');
+  const found = useSignal<string[] | null>(null);
+  const error = useSignal('');
+  const close = () => { targeting.value = null; };
+  // Of a material, only materials make sense.
+  const kind = about.name.startsWith('material:binding') ? 'material ' : '';
+  useEffect(() => {
+    // Full paths are typed, not searched for.
+    if (text.value.startsWith('/')) return;
+    const timer = setTimeout(async () => {
+      const { paths } = await usd.search(about.on.layer, kind + text.value || 'a');
+      found.value = paths.filter((p) => !p.includes('{'));
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [text.value]);
+  const accept = async (path: string) => {
+    const result = await addTarget(about, path);
+    if (result.ok) close();
+    else error.value = result.error ?? 'USD did not accept this.';
+  };
+  return (
+    <Dialog title={`Choose where ${about.name} leads`} close={close}>
+      <form onSubmit={(e) => { e.preventDefault(); void accept(text.value.trim()); }}>
+        {error.value && <p class="error" role="alert">{error.value}</p>}
+        <input class="field" type="search" aria-label="Prim" autofocus value={text.value} spellcheck={false}
+          placeholder={about.isRelationship ? 'Find a prim, or type its path' : 'Type a path, such as /World/Looks/Red/Color.outputs:rgb'}
+          onInput={(e) => { text.value = e.currentTarget.value; error.value = ''; }} />
+        <div class="choices files">
+          {found.value?.slice(0, 300).map((p) => {
+            const at = p.lastIndexOf('/') + 1;
+            return <button type="button" key={p} onClick={() => {
+              if (about.isRelationship) void accept(p);
+              else text.value = `${p}.outputs:`;
+            }}><small>{p.slice(0, at)}</small>{p.slice(at)}</button>;
+          })}
+          {found.value && !found.value.length && <p class="hint">Nothing found.</p>}
+        </div>
+        <div class="buttons">
+          <button type="button" onClick={close}>Cancel</button>
+          <button class="primary" disabled={!text.value.trim().startsWith('/')}>Use this path</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export const AddDialogs = () => <>
   {adding.value && <AddPrim key={`${layer.value}${adding.value.below}`} />}
   {referring.value && <AddReference />}
+  {targeting.value && <AddTarget />}
 </>;

@@ -16,6 +16,8 @@ std::string findRows(const std::string& layerId, const std::string& query, int l
 std::string primChildren(const std::string& path);
 std::string primInfo(const std::string& path, double time);
 std::string propertyInfo(const std::string& prim, const std::string& name, double time);
+/// The paths of all materials.
+std::string materials();
 std::string primsTouchedBy(const std::string& layerId);
 std::string primFromSpec(const std::string& layerId, const std::string& path);
 

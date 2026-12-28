@@ -4,13 +4,13 @@ import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import {
-  fileName, focusLayer, hierarchy, layer, layerColors, layerNames, layers, playing, revision, selected, selectedSpec,
+  fileName, focusLayer, hierarchy, layer, layerColors, layerNames, layers, playing, revision, say, selected, selectedSpec,
   selectRow, shortPath, time,
 } from '../app';
 import { usd } from '../core/client';
 import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
 import { edit, editedLayer, placeOf, type Place } from '../edits';
-import { referring } from '../prims';
+import { addTarget, dragged, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { MenuButton } from './Popups';
 import { Shown, ValueEditor } from './ValueEditor';
@@ -53,6 +53,57 @@ function PathLinks({ paths }: { paths: string[] }) {
       void selectRow(p.replace(/\.[^/]*$/, ''));
     }}>{p}</button>
   ))}</>;
+}
+
+/** Where a relationship or a connection leads, to follow and to change. */
+function Targets({ name, targets, on, isRelationship }: {
+  name: string; targets: string[]; on: Place | null; isRelationship: boolean;
+}) {
+  const over = useSignal(false);
+  if (!on) return targets.length ? <PathLinks paths={targets} /> : <span class="value none">no targets</span>;
+  const about = { on, name, targets, isRelationship };
+  return (
+    <div class="targets" data-over={over.value || undefined}
+      onDragOver={(e) => { if (dragged.value && isRelationship) { e.preventDefault(); over.value = true; } }}
+      onDragLeave={() => { over.value = false; }}
+      onDrop={(e) => {
+        over.value = false;
+        if (!dragged.value || !isRelationship) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void addTarget(about, dragged.value).then((r) => { if (r.error) say(r.error, undefined, 'warning'); });
+      }}>
+      {targets.map((t) => <div key={t}><PathLinks paths={[t]} />
+        <button class="icon-button" title={`Take ${t} out`} aria-label={`Take ${t} out`} onClick={() =>
+          void edit({ kind: 'targets', ...on, name, targets: targets.filter((x) => x !== t) })}><Icon name="close" /></button></div>)}
+      <button class="link" title={isRelationship ? 'Choose a prim. You can also drag one here from the hierarchy.' : undefined}
+        onClick={() => { targeting.value = about; }}>{targets.length ? 'Change…' : 'Choose…'}</button>
+    </div>
+  );
+}
+
+/** What an object looks like, and which prim says so. */
+function Material({ info, on }: { info: PrimInfo; on: Place }) {
+  const all = useQuery(() => usd.materials(), [revision.value]);
+  const { path, from } = info.material!;
+  const own = from === info.path && path;
+  if (!all || (!all.length && !path)) return null;
+  const nameOf = (p: string) => p.split('/').at(-1)!;
+  const twice = new Set(all.map(nameOf).filter((n, i, list) => list.indexOf(n) !== i));
+  return (
+    <Section title="Material">
+      <div class="lines"><Line name={!path ? 'binding' : own ? 'bound here' : `from ${nameOf(from!)}`} title={from && `Bound on ${from}`}>
+        <div class="with-swatch">
+          <select class="field choice" aria-label="Material" value={own || ''}
+            onChange={(e) => void edit({ kind: 'bind', layer: null, prim: on.prim, material: e.currentTarget.value })}>
+            <option value="">{path && !own ? nameOf(path) : 'none'}</option>
+            {all.map((m) => <option key={m} value={m}>{twice.has(nameOf(m)) ? m : nameOf(m)}</option>)}
+          </select>
+          {path && <button class="icon-button" title={`Go to ${path}`} aria-label="Go to the material" onClick={() => void selectRow(path)}>
+            <Icon name="chevron" /></button>}
+        </div></Line></div>
+    </Section>
+  );
 }
 
 /** An entry of a list. A path without a file is in the layer itself. */
@@ -232,13 +283,13 @@ function PropertyRow({ prim, id, on, attr, rel }: {
     <div class="prop">
       <Line name={name} title={`${name}\n${attr?.type ?? 'relationship'}`} from={from} faded={!authored}
         open={open.value} toggle={toggle}
-        remove={!!on && attr?.own && { what: name, run: () => void edit({ kind: 'removeValue', ...on, name }) }}>
-        {targets?.length ? <PathLinks paths={targets} />
+        remove={!!on && (attr ?? rel)?.own && { what: name, run: () => void edit({ kind: 'removeValue', ...on, name }) }}>
+        {rel || targets?.length ? <Targets name={name} targets={targets ?? []} on={on} isRelationship={!!rel} />
           : onlyKeys ? null
           : attr ? <ValueEditor value={attr.value ?? ''} type={attr.type} size={attr.size} options={attr.options}
               label={name} commit={edit} load={() => usd.valueText(id, prim, name, id ? NaN : time.value)}
               edit={on && ((text) => ({ kind: 'value', ...on, name, text, time: on.layer ? NaN : time.value }))} />
-          : <span class="value none">no targets</span>}
+          : null}
         {attr?.samples ? <button class="tag" onClick={toggle}
           title={attr.keyed ? 'Number of keys. A new value becomes a key at the current time.' : 'Number of keys'}>
           {attr.samples} keys</button> : null}
@@ -346,6 +397,8 @@ export function Inspector() {
           </Line>
         ))}</div>
       </Section>}
+
+      {!id && on && p.material && <Material key={`material${p.path}`} info={p} on={on} />}
 
       <Properties key={`${id}${p.path}`} info={p} id={id} on={on} />
 

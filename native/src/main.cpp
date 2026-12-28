@@ -166,6 +166,10 @@ std::string transform(const std::string& prim, const std::string& tool, const va
     return transformPrim(prim, tool, emscripten::vecFromJSArray<double>(by), step, time, gesture);
 }
 
+std::string targets(const std::string& layer, const std::string& prim, const std::string& name, const val& paths) {
+    return setTargets(layer, prim, name, emscripten::vecFromJSArray<std::string>(paths));
+}
+
 std::string takeDiagnostics() {
     Json j;
     j.beginArr();
@@ -205,7 +209,15 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setVariant", &setVariant);
     function("addPrim", &addPrim);
     function("renamePrim", &renamePrim);
+    function("reparentPrim", &reparentPrim);
     function("deletePrim", &deletePrim);
+    function("setTargets", &targets);
+    function("bindMaterial", &bindMaterial);
+    function("materials", &materials);
+    function("attributeType", &attributeType);
+    function("jumpTo", &jumpTo);
+    function("beginGroup", &beginGroup);
+    function("endGroup", &endGroup);
     function("removePrim", &removePrim);
     function("addReference", &addReference);
     function("removeReference", &removeReference);

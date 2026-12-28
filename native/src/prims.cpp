@@ -1,6 +1,7 @@
 #include "prims.h"
 #include "history.h"
 #include "place.h"
+#include "transform.h"
 
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -15,6 +16,7 @@
 #include "pxr/usd/sdf/reference.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usd/namespaceEditor.h"
+#include "pxr/usd/usdGeom/xformCache.h"
 
 namespace {
 
@@ -83,16 +85,25 @@ void refer(const SdfLayerHandle& layer, const SdfPath& prim, const std::string& 
     else prepend(layer, prim, SdfFieldKeys->References, SdfReference(asset, target));
 }
 
-/// The stages that a composed prim could be renamed in: the open one, and one of
-/// the layer that edits go to, if the prim comes from there through a reference.
-std::vector<std::pair<UsdStageRefPtr, SdfPath>> homesOf(const UsdPrim& prim) {
-    std::vector<std::pair<UsdStageRefPtr, SdfPath>> out = {{gStage, prim.GetPath()}};
+/// A stage that a prim can be renamed in, with its old and new path there.
+struct Home {
+    UsdStageRefPtr stage;
+    SdfPath from, to;
+};
+/// The open stage, and one of the layer that edits go to, if the prim comes from
+/// there through a reference.
+std::vector<Home> homesOf(const UsdPrim& prim, const SdfPath& to) {
+    std::vector<Home> out = {{gStage, prim.GetPath(), to}};
     const SdfLayerHandle layer = targetLayer();
     if (gStage->HasLocalLayer(layer)) return out;
     for (const PcpNodeRef& node : prim.GetPrimIndex().GetNodeRange()) {
         if (!node.GetLayerStack()->HasLayer(layer) || !node.HasSpecs()) continue;
-        out.emplace_back(UsdStage::Open(node.GetLayerStack()->GetIdentifier().rootLayer),
-                         node.GetPath().StripAllVariantSelections());
+        const PcpMapExpression& map = node.GetMapToRoot();
+        const SdfPath there = to.IsEmpty() ? to : map.MapTargetToSource(to).StripAllVariantSelections();
+        const SdfPath from = node.GetPath().StripAllVariantSelections();
+        // The prim that has the reference does not get its name from there.
+        if (from.GetName() != prim.GetName() || (there.IsEmpty() && !to.IsEmpty())) break;
+        out.push_back({UsdStage::Open(node.GetLayerStack()->GetIdentifier().rootLayer), from, there});
         break;
     }
     return out;
@@ -105,24 +116,33 @@ SdfLayerHandle definedIn(const UsdPrim& prim) {
     return {};
 }
 
-/// Renames a composed prim, or deletes it without a name.
-std::string moveComposed(const UsdPrim& prim, const std::string& name) {
+/// Renames a composed prim or moves it below another one. Deletes it if `to` is empty.
+std::string moveComposed(const UsdPrim& prim, const SdfPath& to, UsdTimeCode time = UsdTimeCode::Default()) {
     const std::string old = prim.GetName().GetString();
-    const SdfPath to = name.empty() ? SdfPath() : prim.GetPath().ReplaceName(TfToken(name));
+    const bool isDelete = to.IsEmpty(), isMove = !isDelete && to.GetParentPath() != prim.GetPath().GetParentPath();
+    const char* what = isDelete ? "deleted" : isMove ? "moved" : "renamed";
     if (prim.IsInstanceProxy() || prim.IsInPrototype())
         return fail("This prim is part of an instance. Edit it in a layer that it comes from.");
-    if (!name.empty() && gStage->GetPrimAtPath(to)) return fail("There already is a prim called " + name + " here.");
+    if (isMove) {
+        const UsdPrim parent = gStage->GetPrimAtPath(to.GetParentPath());
+        if (!parent) return fail("There is no such prim to move it to.");
+        if (to.HasPrefix(prim.GetPath())) return fail("A prim cannot go below itself.");
+        if (parent.IsInstance() || parent.IsInstanceProxy())
+            return fail(parent.GetName().GetString() + " is an instance. All of these share the same prims, so nothing can be added to only one.");
+    }
+    if (!isDelete && gStage->GetPrimAtPath(to))
+        return fail("There already is a prim called " + to.GetName() + (isMove ? " there." : " here."));
     UsdNamespaceEditor::EditOptions options;
     options.allowRelocatesAuthoring = false;
-    const auto homes = homesOf(prim);
+    const auto homes = homesOf(prim, to);
     std::string why;
-    for (const auto& [stage, path] : homes) {
-        const UsdPrim here = stage ? stage->GetPrimAtPath(path) : UsdPrim();
-        if (!here || path.GetName() != old) continue;
+    for (const auto& [stage, from, there] : homes) {
+        const UsdPrim here = stage ? stage->GetPrimAtPath(from) : UsdPrim();
+        if (!here) continue;
         UsdNamespaceEditor editor(stage, options);
         if (stage != gStage) editor.AddDependentStage(gStage);
-        if (name.empty()) editor.DeletePrim(here);
-        else editor.RenamePrim(here, TfToken(name));
+        if (isDelete) editor.DeletePrimAtPath(from);
+        else editor.MovePrimAtPath(from, there);
         Complaints complaints;
         std::string no;
         if (!editor.CanApplyEdits(&no)) {
@@ -132,28 +152,37 @@ std::string moveComposed(const UsdPrim& prim, const std::string& name) {
         }
         for (const auto& l : editor.GetLayersToEdit())
             if (isLocked(l)) return fail(l->GetDisplayName() + " is inside of a .usdz, so it cannot be changed.");
-        Transaction step((name.empty() ? "Delete " + old : "Rename " + old + " to " + name));
+        UsdGeomXformCache xforms(time);
+        const GfMatrix4d before = xforms.GetParentToWorldTransform(here);
+        Transaction step(isDelete ? "Delete " + old
+                         : isMove ? "Move " + old + " to " + (to.IsRootPrimPath() ? "the top" : to.GetParentPath().GetName())
+                                  : "Rename " + old + " to " + to.GetName());
         if (!editor.ApplyEdits()) return fail(complaints.take("USD could not do this."));
+        if (isMove) {
+            xforms.Clear();
+            const GfMatrix4d after = xforms.GetParentToWorldTransform(stage->GetPrimAtPath(there));
+            if (std::abs(after.GetDeterminant3()) > 1e-30) keepInPlace(stage, there, before * after.GetInverse(), time);
+        }
         Answer answer;
         answer.layers = step.layers();
-        if (path.IsRootPrimPath())
+        if (from.IsRootPrimPath())
             for (const auto& l : layersOf(answer.layers))
                 if (l && l->GetDefaultPrim() == old) {
-                    if (name.empty()) l->ClearDefaultPrim();
-                    else l->SetDefaultPrim(TfToken(name));
+                    if (there.IsRootPrimPath()) l->SetDefaultPrim(there.GetNameToken());
+                    else l->ClearDefaultPrim();
                 }
+        answer.layers = step.layers();
         step.commit();
-        if (!name.empty()) answer.prim = to.GetString();
+        if (!isDelete) answer.prim = to.GetString();
         return done(answer);
     }
     const SdfLayerHandle from = definedIn(prim);
     if (from && !gStage->HasLocalLayer(from) && homes.size() < 2)
         return fail(old + " comes from " + from->GetDisplayName() + " through a reference, so it can only be " +
-                    (name.empty() ? "deleted" : "renamed") + " in there.");
+                    what + " in there.");
     // USD's reason, in words for those who do not know what it would take.
     if (why.empty() || why.find("relocates") != std::string::npos)
-        return fail(old + " cannot be " + (name.empty() ? "deleted" : "renamed") +
-                    ", because a variant or a reference above it also says something about it.");
+        return fail(old + " cannot be " + what + ", because a variant or a reference above it also says something about it.");
     return fail(why);
 }
 
@@ -202,7 +231,7 @@ std::string renamePrim(const std::string& id, const std::string& path, const std
     if (const std::string why = badName(name); !why.empty()) return fail(why);
     if (id.empty()) {
         const UsdPrim prim = gStage->GetPrimAtPath(SdfPath(path));
-        return prim ? moveComposed(prim, name) : fail("There is no such prim.");
+        return prim && !prim.IsPseudoRoot() ? moveComposed(prim, prim.GetPath().ReplaceName(TfToken(name))) : fail("There is no such prim.");
     }
     const Place at(id, path);
     if (!at) return fail(at.why);
@@ -222,10 +251,35 @@ std::string renamePrim(const std::string& id, const std::string& path, const std
     return done(answer);
 }
 
+std::string reparentPrim(const std::string& id, const std::string& path, const std::string& parent, double t) {
+    if (id.empty()) {
+        const UsdPrim prim = gStage->GetPrimAtPath(SdfPath(path));
+        if (!prim || prim.IsPseudoRoot()) return fail("There is no such prim.");
+        const SdfPath to = SdfPath(parent).AppendChild(prim.GetName());
+        return to == prim.GetPath() ? fail("It already is there.") : moveComposed(prim, to, toTime(t));
+    }
+    const Place at(id, path);
+    if (!at) return fail(at.why);
+    const SdfPrimSpecHandle spec = at.layer->GetPrimAtPath(at.path);
+    if (!spec || !at.path.IsPrimPath() || !at.layer->HasSpec(SdfPath(parent))) return fail("The layer has no such prim.");
+    const SdfPath to = SdfPath(parent).AppendChild(at.path.GetNameToken());
+    if (to.HasPrefix(at.path)) return fail(to == at.path ? "It already is there." : "A prim cannot go below itself.");
+    if (at.layer->HasSpec(to)) return fail("There already is a prim called " + to.GetName() + " there.");
+    Complaints complaints;
+    Transaction step("Move " + spec->GetName() + " to " + (to.IsRootPrimPath() ? "the top" : to.GetParentPath().GetName()));
+    SdfBatchNamespaceEdit edits;
+    edits.Add(SdfNamespaceEdit(at.path, to));
+    if (!at.layer->Apply(edits)) return fail(complaints.take("USD could not move this."));
+    step.commit();
+    Answer answer;
+    answer.spec = to.GetString();
+    return done(answer);
+}
+
 std::string deletePrim(const std::string& path) {
     const UsdPrim prim = gStage->GetPrimAtPath(SdfPath(path));
     if (!prim || prim.IsPseudoRoot()) return fail("There is no such prim.");
-    return moveComposed(prim, "");
+    return moveComposed(prim, SdfPath());
 }
 
 std::string removePrim(const std::string& id, const std::string& path) {

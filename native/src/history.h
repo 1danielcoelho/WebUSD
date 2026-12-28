@@ -29,11 +29,19 @@ private:
     bool _done = false;
 };
 
+/// Makes one step out of all transactions until endGroup(), with this label.
+void beginGroup(const std::string& label);
+/// @param keep false takes back what the group has done.
+void endGroup(bool keep);
+
 /// These return false if there is nothing to undo or redo.
 bool undoStep();
 bool redoStep();
+/// Undoes or redoes until the step with this id is the last one done. Zero
+/// stands for the state before all steps.
+bool jumpToStep(int id);
 void clearHistory();
 /// Remembers that the layer is in its file the way it is now.
 void noteSaved(const std::string& layerId);
-/// Writes what can be undone, and which layers are not in their files.
+/// Writes all steps, what can be undone, and which layers are not in their files.
 void writeHistory(Json& j);

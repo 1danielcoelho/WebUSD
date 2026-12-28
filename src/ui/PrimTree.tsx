@@ -2,10 +2,10 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, viewport } from '../app';
-import { ancestors } from '../core/paths';
+import { ancestors, isUnder } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import { edit, editedLayer, placeOf } from '../edits';
-import { remove, rename, renaming, selectedPrim, startAdding, startRename } from '../prims';
+import { dragged, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename } from '../prims';
 import { Icon, primIcon } from './icons';
 import { ContextMenu } from './Popups';
 
@@ -111,6 +111,28 @@ export function PrimTree() {
       : found.find((i) => i > at) ?? found[0];
     if (next !== undefined) void selectRow(lines[next].row.path);
   };
+  /** The row that a dragged prim would go below. "/" stands for the top. */
+  const over = useSignal<string | null>(null);
+  const timer = useRef(0);
+  const dropOn = (path: string, folded?: boolean) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!dragged.value) return;
+      e.stopPropagation();
+      if (path !== '/' && isUnder(path, dragged.value)) { over.value = null; return; }
+      e.preventDefault();
+      if (over.value === path) return;
+      over.value = path;
+      clearTimeout(timer.current);
+      if (folded) timer.current = window.setTimeout(() => { if (over.value === path) void rows!.toggle(path); }, 700);
+    },
+    onDrop: (e: DragEvent) => {
+      if (!dragged.value || over.value !== path) return;
+      e.preventDefault();
+      e.stopPropagation();
+      over.value = null;
+      void reparent(path);
+    },
+  });
   const openMenu = (e: MouseEvent, row?: PrimRow) => {
     e.preventDefault();
     e.stopPropagation();
@@ -138,6 +160,8 @@ export function PrimTree() {
       <button class="icon-button" title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
       <div class="tree" ref={box} tabIndex={0} role="tree" onKeyDown={onKey}
         onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
+        {...dropOn('/')} data-over={over.value === '/' || undefined}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) over.value = null; }}
         onScroll={(e) => { scroll.value = e.currentTarget.scrollTop; }}>
         <div class="rows" style={{ height: `${lines.length * ROW}px` }}>
           {lines.slice(first, last).map(({ row, depth, open, match }, i) => (
@@ -145,6 +169,15 @@ export function PrimTree() {
               aria-expanded={row.kids ? open : undefined} title={row.path}
               class={`row ${row.path === current ? 'selected' : ''} ${match ? '' : 'other'} ${row.inactive ? 'inactive' : ''} ${row.spec === 'Over' ? 'over' : ''}`}
               style={{ top: `${(first + i) * ROW}px`, paddingLeft: `${6 + depth * 14}px` }}
+              data-over={over.value === row.path || undefined}
+              draggable={!row.variant && renaming.value !== row.path} {...(row.variant ? {} : dropOn(row.path, row.kids && !open))}
+              onDragStart={(e) => {
+                e.dataTransfer!.setData('text/plain', row.path);
+                e.dataTransfer!.effectAllowed = 'all';
+                dragged.value = row.path;
+                if (row.path !== current) void selectRow(row.path);
+              }}
+              onDragEnd={() => { dragged.value = over.value = null; clearTimeout(timer.current); }}
               onClick={(e) => { e.stopPropagation(); void selectRow(row.path); }}
               onDblClick={() => { if (row.kids) void rows!.toggle(row.path); }}
               onContextMenu={(e) => openMenu(e, row)}>

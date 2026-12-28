@@ -2,6 +2,7 @@
 #include "history.h"
 #include "place.h"
 
+#include "pxr/base/gf/math.h"
 #include "pxr/base/gf/matrix3d.h"
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/gf/quatd.h"
@@ -9,6 +10,9 @@
 #include "pxr/base/gf/quath.h"
 #include "pxr/base/gf/rotation.h"
 #include "pxr/base/gf/vec3d.h"
+#include "pxr/base/tf/stringUtils.h"
+#include "pxr/usd/sdf/primSpec.h"
+#include "pxr/usd/sdf/propertySpec.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usdGeom/xformCache.h"
 #include "pxr/usd/usdGeom/xformOp.h"
@@ -320,4 +324,97 @@ std::string transformPrim(const std::string& path, const std::string& name,
     change.commit();
     answer.value = plan.op.GetString() + " " + print(attr.GetTypeName(), value);
     return done(answer);
+}
+
+/// Splits a matrix into the translate, rotation and scale of ops of these kinds.
+/// Fails if there is more to it than that.
+static bool split(const GfMatrix4d& m, Op::Type rotation, const GfVec3d& lastAngles, const GfVec3d& lastScale,
+                  GfVec3d* angles, GfVec3d* scale) {
+    GfMatrix3d turn;
+    for (int i = 0; i < 3; ++i) {
+        const double length = m.GetRow3(i).GetLength();
+        if (length < 1e-12) return false;
+        (*scale)[i] = lastScale[i] < 0 ? -length : length;
+        turn.SetRow(i, m.GetRow3(i) / (*scale)[i]);
+    }
+    if (turn.GetDeterminant() < 0) return false;
+    for (int i = 0; i < 3; ++i)
+        if (std::abs(turn.GetRow(i) * turn.GetRow((i + 1) % 3)) > 1e-5) return false;
+    *angles = anglesOf(turn.GetOrthonormalized(false).ExtractRotation(), rotation, lastAngles);
+    for (int i = 0; i < 3; ++i) (*angles)[i] = settle((*angles)[i], lastAngles[i], 1e-5);
+    for (int i = 0; i < 3; ++i) (*scale)[i] = settle((*scale)[i], lastScale[i], powerBelow(std::abs((*scale)[i])) * 1e-6);
+    return true;
+}
+
+void keepInPlace(const UsdStageRefPtr& stage, const SdfPath& path, const GfMatrix4d& change, UsdTimeCode time) {
+    const UsdGeomXformable prim(stage->GetPrimAtPath(path));
+    if (!prim || GfIsClose(change, GfMatrix4d(1), 1e-9)) return;
+    bool resets = false;
+    const Ops ops = prim.GetOrderedXformOps(&resets);
+    if (resets) return;
+
+    // The new values go where the current ones are, so that they have an effect.
+    SdfLayerHandle layer = stage->HasLocalLayer(targetLayer()) ? targetLayer() : stage->GetRootLayer();
+    for (const auto& spec : prim.GetPrim().GetPrimStack()) {
+        const auto props = spec->GetProperties();
+        if (!stage->HasLocalLayer(spec->GetLayer()) || std::none_of(props.begin(), props.end(), [](const auto& p) {
+                return TfStringStartsWith(p->GetName(), "xformOp");
+            })) continue;
+        layer = spec->GetLayer();
+        break;
+    }
+    UsdEditContext context(stage, stage->GetEditTargetForLocalLayer(layer));
+    auto set = [](const Op& op, const VtValue& v) {
+        op.GetAttr().Set(castTo(v, op.GetAttr().GetTypeName().GetDefaultValue()));
+    };
+    const bool moves = std::any_of(ops.begin(), ops.end(), [](const Op& op) { return op.GetNumTimeSamples() > 0; });
+    const TfToken extra = Op::GetOpName(Op::TypeTransform, TfToken("parent"));
+
+    // A matrix can take anything. So can the one that an earlier move has added.
+    if (!ops.empty() && ops[0].GetOpType() == Op::TypeTransform && !ops[0].IsInverseOp() &&
+        !ops[0].GetNumTimeSamples() && (ops.size() == 1 || ops[0].GetName() == extra))
+        return set(ops[0], VtValue(ops[0].GetOpTransform(time) * change));
+
+    // The usual three can change without adding anything.
+    const Op* found[3] = {};
+    int next = 0;
+    bool isUsual = !moves;
+    for (const Op& op : ops) {
+        const int kind = op.GetOpType() == Op::TypeTranslate ? 0 : op.GetOpType() == Op::TypeScale ? 2
+                       : Op::TypeRotateXYZ <= op.GetOpType() && op.GetOpType() <= Op::TypeRotateZYX ? 1 : -1;
+        if (kind < next || op.IsInverseOp()) { isUsual = false; break; }
+        found[kind] = &op;
+        next = kind + 1;
+    }
+    auto read = [&](int i, double otherwise) {
+        VtValue v;
+        if (found[i]) found[i]->GetAttr().Get(&v, time);
+        return as(v, GfVec3d(otherwise));
+    };
+    if (isUsual) {
+        const Op::Type turning = found[1] ? found[1]->GetOpType() : Op::TypeRotateXYZ;
+        GfMatrix4d now(1);
+        for (const Op& op : ops) now = op.GetOpTransform(time) * now;
+        now *= change;
+        const GfVec3d before[] = {read(0, 0), read(1, 0), read(2, 1)};
+        GfVec3d after[3] = {now.ExtractTranslation()};
+        if (split(now, turning, before[1], before[2], &after[1], &after[2])) {
+            const double size = std::max({std::abs(after[0][0]), std::abs(after[0][1]), std::abs(after[0][2]), 1e-3});
+            for (int i = 0; i < 3; ++i) after[0][i] = settle(after[0][i], before[0][i], powerBelow(size) * 1e-7);
+            Ops order;
+            for (int i = 0; i < 3; ++i) {
+                if (!found[i] && after[i] == before[i]) continue;
+                Op op = found[i] ? *found[i] : prim.AddXformOp(kTools[i].type, kTools[i].precision);
+                if (after[i] != before[i]) set(op, VtValue(after[i]));
+                order.push_back(op);
+            }
+            if (order.size() != ops.size()) prim.SetXformOpOrder(order);
+            return;
+        }
+    }
+    // Anything else keeps its ops, and gets one more around them.
+    Ops order = ops;
+    order.insert(order.begin(), prim.AddTransformOp(Op::PrecisionDouble, TfToken("parent")));
+    set(order[0], VtValue(change));
+    prim.SetXformOpOrder(order);
 }

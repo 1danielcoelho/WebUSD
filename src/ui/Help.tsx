@@ -57,8 +57,10 @@ function Controls() {
           <Key on={['Ctrl S']}>Save the changed layers</Key>
           <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo</Key>
           <Key on={['F2']}>Rename the prim</Key>
+          <Key on={['Drag']}>In the hierarchy: move a prim below another one</Key>
           <Key on={['Del']}>Delete the prim</Key>
           <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
+          <Key on={['`']}>Open or close the console</Key>
           <Key on={['?']}>Show this list</Key>
         </Group>
       </div>

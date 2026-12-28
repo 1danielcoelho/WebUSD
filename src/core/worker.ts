@@ -4,6 +4,7 @@ import coreUrl from '../../native/dist/webusd.js?url';
 import wasmUrl from '../../native/dist/webusd.wasm?url';
 import { reader, type ReadFile } from '../files/sources';
 import { ancestors } from './paths';
+import { runScript, type ScriptResult } from './script';
 import type {
   Changes, Diagnostic, Edit, EditResult, Frame, Geometry, GizmoInfo, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
   PropertyInfo, Rows, SaveInfo, Scene, Source, StageInfo,
@@ -36,7 +37,15 @@ interface Core {
   setVariant(layer: string, prim: string, set: string, name: string): string;
   addPrim(layer: string, parent: string, name: string, type: string, asset: string): string;
   renamePrim(layer: string, prim: string, name: string): string;
+  reparentPrim(layer: string, prim: string, parent: string, time: number): string;
   deletePrim(prim: string): string;
+  setTargets(layer: string, prim: string, name: string, targets: string[]): string;
+  bindMaterial(prim: string, material: string): string;
+  materials(): string;
+  attributeType(layer: string, prim: string, name: string): string;
+  jumpTo(step: number): string;
+  beginGroup(label: string): void;
+  endGroup(keep: boolean): void;
   removePrim(layer: string, prim: string): string;
   addReference(layer: string, prim: string, list: string, asset: string, path: string): string;
   removeReference(layer: string, prim: string, list: string, op: string, index: number): string;
@@ -187,6 +196,10 @@ function apply(e: Edit, gesture: number): EditResult {
     case 'variant': return JSON.parse(core.setVariant(layer, e.prim, e.set, e.name));
     case 'addPrim': return JSON.parse(core.addPrim(layer, e.prim, e.name, e.type, e.asset ?? ''));
     case 'rename': return JSON.parse(core.renamePrim(layer, e.prim, e.name));
+    case 'reparent': return JSON.parse(core.reparentPrim(layer, e.prim, e.to, e.time));
+    case 'targets': return JSON.parse(core.setTargets(layer, e.prim, e.name, e.targets));
+    case 'bind': return JSON.parse(core.bindMaterial(e.prim, e.material));
+    case 'jump': return JSON.parse(core.jumpTo(e.step));
     case 'delete': return JSON.parse(layer ? core.removePrim(layer, e.prim) : core.deletePrim(e.prim));
     case 'addReference': return JSON.parse(core.addReference(layer, e.prim, e.list, e.asset, e.path));
     case 'removeReference': return JSON.parse(core.removeReference(layer, e.prim, e.list, e.op, e.index));
@@ -242,6 +255,13 @@ const api = {
     const result = apply(e, gesture);
     return result.ok ? { ...result, stage: await complete() } : result;
   },
+  /** Runs what was typed into the console. */
+  async script(code: string, now: { selected: string | null; time: number }): Promise<ScriptResult & { stage?: OpenResult }> {
+    core.takeMisses();
+    const result = runScript(core, code, { ...now, folder: dirname(root) });
+    // A failed one is taken back, but USD still has to be drawn again.
+    return result.edited ? { ...result, stage: await complete() } : result;
+  },
   setTarget: (layer: string) => core.setTarget(layer),
   valueText: (layer: string | null, prim: string, name: string, time: number): string | null =>
     JSON.parse(core.valueText(layer ?? '', prim, name, time)),
@@ -281,6 +301,7 @@ const api = {
   primInfo: (path: string, time: number): PrimInfo | null => JSON.parse(core.primInfo(path, time)),
   propertyInfo: (prim: string, name: string, time: number): PropertyInfo | null =>
     JSON.parse(core.propertyInfo(prim, name, time)),
+  materials: (): string[] => JSON.parse(core.materials()),
   primsTouchedBy: (layer: string): string[] => JSON.parse(core.primsTouchedBy(layer)),
   primFromSpec: (layer: string, path: string) => core.primFromSpec(layer, path),
   /** @param prim the composed prim that the spec was selected through, if any. */
