@@ -8,8 +8,9 @@ import {
   selectRow, shortPath, time,
 } from '../app';
 import { usd } from '../core/client';
-import type { AttrInfo, LayerNode, ListEdit, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
+import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
 import { edit, editedLayer, placeOf, type Place } from '../edits';
+import { referring } from '../prims';
 import { Icon, primIcon } from './icons';
 import { MenuButton } from './Popups';
 import { Shown, ValueEditor } from './ValueEditor';
@@ -54,24 +55,27 @@ function PathLinks({ paths }: { paths: string[] }) {
   ))}</>;
 }
 
+/** An entry of a list. A path without a file is in the layer itself. */
+function Item({ item: i, layer: id }: { item: ListItem; layer?: string | null }) {
+  const shift = [i.offset && `offset ${i.offset}`, i.scale && `scale ${i.scale}`].filter(Boolean).join(', ');
+  const inside = i.layer ?? (i.asset ? null : id);
+  return <>
+    {i.text !== undefined && <span class="value">{i.text}</span>}
+    {i.asset && (i.layer ? <LayerChip id={i.layer} path={i.path} title={i.asset} />
+      : <span class="value">{i.asset}</span>)}
+    {i.path && (inside ? <button class="path-link" onClick={() => void focusLayer(inside, i.path)}>{i.path}</button>
+      : <span class="value">{i.path}</span>)}
+    {shift && <span class="tag">{shift}</span>}
+  </>;
+}
+
 /** What a list edit does, and to which references, paths or names. */
 function ListView({ list, layer: id, composed }: { list: ListEdit; layer?: string | null; composed?: boolean }) {
   return (
     <ul class="list-edit">
       {list.map(({ op, items }) => <li key={op}>
         {!composed && <small title={op === 'explicit' ? 'Replaces the whole list, whatever weaker layers say' : undefined}>{op}</small>}
-        {items.length ? <ul>{items.map((i, n) => {
-          const shift = [i.offset && `offset ${i.offset}`, i.scale && `scale ${i.scale}`].filter(Boolean).join(', ');
-          const inside = i.layer ?? (i.asset ? null : id);
-          return <li key={n}>
-            {i.text !== undefined && <span class="value">{i.text}</span>}
-            {i.asset && (i.layer ? <LayerChip id={i.layer} path={i.path} title={i.asset} />
-              : <span class="value">{i.asset}</span>)}
-            {i.path && (inside ? <button class="path-link" onClick={() => void focusLayer(inside, i.path)}>{i.path}</button>
-              : <span class="value">{i.path}</span>)}
-            {shift && <span class="tag">{shift}</span>}
-          </li>;
-        })}</ul> : <span class="value none">empty</span>}
+        {items.length ? <ul>{items.map((i, n) => <li key={n}><Item item={i} layer={id} /></li>)}</ul> : <span class="value none">empty</span>}
       </li>)}
     </ul>
   );
@@ -133,7 +137,7 @@ function AddMetadata({ items, on }: { items: Meta[]; on: Place }) {
   const left = Object.keys(all).filter((k) => !items.some((m) => m.key === k));
   if (!left.length) return null;
   return (
-    <div class="add"><MenuButton label="Add…">
+    <div class="add metadata"><MenuButton label="Add…">
       {left.map((key) => <button key={key} onClick={() => void edit({ kind: 'metadata', ...on, key,
         text: key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key] })}>{key}</button>)}
     </MenuButton></div>
@@ -144,6 +148,26 @@ function Remove({ what, run }: { what: string; run: () => void }) {
   const from = layerNames.value.get(editedLayer.value ?? '') ?? 'the layer';
   const label = `Remove ${what} from ${from}`;
   return <button class="remove" title={label} aria-label={label} onClick={run}><Icon name="remove" /></button>;
+}
+
+/** What a prim brings in from other files, and from where that is asked for. */
+function References({ info, on }: { info: PrimInfo; on: Place | null }) {
+  const count = info.references.reduce((n, r) => n + r.list.reduce((m, l) => m + l.items.length, 0), 0);
+  if (!count && !on) return null;
+  return (
+    <Section title="References" count={count} closed={!count}>
+      <div class="lines">{info.references.flatMap((r) => r.list.flatMap(({ op, items }) => items.map((item, index) => {
+        const name = r.kind === 'payload' ? 'payload' : 'reference';
+        return <Line key={`${r.kind}${r.in}${op}${index}`} from={r.in}
+          name={op === 'delete' ? `not this ${name}` : name} title={`${op} ${name}\nin ${shortPath(r.in)}`}
+          remove={!!on && r.own && { what: `this ${name}`,
+            run: () => void edit({ kind: 'removeReference', ...on, list: r.kind, op, index }) }}>
+          <div class="reference"><Item item={item} layer={r.in} />{!item.asset && !item.path && <span class="value none">nothing</span>}</div>
+        </Line>;
+      })))}</div>
+      {on && <div class="add"><button class="button" onClick={() => { referring.value = { on, name: info.name }; }}>Add…</button></div>}
+    </Section>
+  );
 }
 
 /** The keys that one layer has for an attribute. */
@@ -324,6 +348,8 @@ export function Inspector() {
       </Section>}
 
       <Properties key={`${id}${p.path}`} info={p} id={id} on={on} />
+
+      {!isRoot && <References key={`refs${id}${p.path}`} info={p} on={on} />}
 
       {!!p.apis?.length && <Section title="Applied schemas" count={p.apis.length}>
         <p class="tags">{p.apis.map((a) => <span key={a} class="tag">{a}</span>)}</p>

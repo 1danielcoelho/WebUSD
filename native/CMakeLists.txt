@@ -10,6 +10,9 @@ add_executable(webusd
     src/resolver.cpp
     src/inspect.cpp
     src/edit.cpp
+    src/place.cpp
+    src/transform.cpp
+    src/prims.cpp
     src/history.cpp
     src/scene.cpp
     src/mesh.cpp

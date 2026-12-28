@@ -38,8 +38,6 @@ std::string removeMetadata(const std::string& layerId, const std::string& prim,
 /// Selects a variant. An empty name removes the selection.
 std::string setVariant(const std::string& layerId, const std::string& prim,
                        const std::string& set, const std::string& name);
-/// Removes a prim from a layer.
-std::string removePrim(const std::string& layerId, const std::string& prim);
 
 std::string undo();
 std::string redo();

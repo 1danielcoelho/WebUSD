@@ -45,6 +45,9 @@ function Controls() {
           <Key on={['Right drag']}>Pan. Also Shift or Ctrl + left drag</Key>
           <Key on={['Wheel']}>Zoom. Also middle drag</Key>
           <Key on={['Click']}>Select a prim, or nothing on empty space</Key>
+          <Key on={['Q', 'W', 'E', 'R']}>Select only, move, rotate, scale</Key>
+          <Key on={['X']}>Axes of the scene, or of the prim</Key>
+          <Key on={['Ctrl']}>While moving things: in steps</Key>
           <Key on={['F']}>Frame the selection</Key>
           <Key on={['A']}>Frame everything</Key>
           <Key on={['Space']}>Play or pause</Key>
@@ -53,7 +56,9 @@ function Controls() {
           <Key on={['Ctrl O']}>Open a file</Key>
           <Key on={['Ctrl S']}>Save the changed layers</Key>
           <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo</Key>
-          <Key on={['Esc']}>Deselect the prim, then the layer</Key>
+          <Key on={['F2']}>Rename the prim</Key>
+          <Key on={['Del']}>Delete the prim</Key>
+          <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
           <Key on={['?']}>Show this list</Key>
         </Group>
       </div>

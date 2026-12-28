@@ -22,6 +22,8 @@ public:
     Transaction(const Transaction&) = delete;
     Transaction& operator=(const Transaction&) = delete;
     void commit();
+    /// The ids of the layers that have changed so far.
+    std::vector<std::string> layers() const;
 private:
     int _gesture;
     bool _done = false;

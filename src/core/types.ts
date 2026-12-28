@@ -43,7 +43,21 @@ export type Edit =
   | { kind: 'metadata'; layer: string | null; prim: string; key: string; text: string }
   | { kind: 'removeMetadata'; layer: string | null; prim: string; key: string }
   | { kind: 'variant'; layer: string | null; prim: string; set: string; name: string }
-  | { kind: 'removePrim'; layer: string; prim: string }
+  /** Adds a prim below another one, with a number if the name is taken. */
+  | { kind: 'addPrim'; layer: string | null; prim: string; name: string; type: string; asset?: string }
+  /** Without a layer, renames it everywhere. With one, only in there. */
+  | { kind: 'rename'; layer: string | null; prim: string; name: string }
+  /** The same goes for this. */
+  | { kind: 'delete'; layer: string | null; prim: string }
+  /** `asset` is a full path, or what USD should look for. `path` is a prim in there. */
+  | { kind: 'addReference'; layer: string | null; prim: string; list: ReferenceKind; asset: string; path: string }
+  | { kind: 'removeReference'; layer: string | null; prim: string; list: ReferenceKind; op: string; index: number }
+  /**
+   * Moves, rotates or scales a composed prim, relative to where it was before the
+   * gesture. `by` is a vector, an axis with an angle in degrees, or factors.
+   * A move is rounded to about `step`. All but the factors are in stage space.
+   */
+  | { kind: 'transform'; layer: null; prim: string; tool: TransformTool; by: number[]; step: number; time: number }
   | { kind: 'undo' }
   | { kind: 'redo' };
 
@@ -55,6 +69,27 @@ export interface EditResult {
   /** The edit replaces this many keys, from this layer. */
   hiddenSamples?: number;
   hiddenIn?: string;
+  /** What was set to what, for an edit that does not say so itself. */
+  value?: string;
+  /** Where the prim is now that it was about: in the scene, and in the layer. */
+  prim?: string;
+  spec?: string;
+  /** All layers that changed, if it was not just the target. */
+  layers?: string[];
+}
+
+export type ReferenceKind = 'references' | 'payload';
+export type TransformTool = 'move' | 'rotate' | 'scale';
+/** Where the tools for a prim go. Matrices are from there to the stage. */
+export interface GizmoInfo {
+  /** Why the prim cannot be moved. Nothing else is set then. */
+  locked?: string;
+  /** What a rotation goes around. */
+  pivot?: Vec3;
+  /** The orientation of the prim. */
+  axes?: number[];
+  /** The space that a scale happens in. */
+  scale?: number[];
 }
 
 /** What to know about a layer before writing it to its file. */
@@ -148,6 +183,9 @@ export interface AttrInfo {
 export interface RelInfo { name: string; authored: boolean; layer?: string; targets: string[] }
 export interface Opinion { arc: string; layer: string; path: string }
 
+/** The references or payloads that one layer gives to a prim. */
+export interface References { kind: ReferenceKind; in: string; own: boolean; list: ListEdit }
+
 export interface PrimInfo {
   path: string;
   name: string;
@@ -158,6 +196,7 @@ export interface PrimInfo {
   metadata: Meta[];
   attrs: AttrInfo[];
   rels: RelInfo[];
+  references: References[];
   /** In a layer, those that it selects or defines. */
   variants?: { set: string; selection: string; options: string[] }[];
   // Only for composed prims.

@@ -210,6 +210,12 @@ void Transaction::commit() {
     gDone.push_back(std::move(gCurrent));
 }
 
+std::vector<std::string> Transaction::layers() const {
+    std::vector<std::string> out;
+    for (const auto& l : gCurrent.layers) out.push_back(l->GetIdentifier());
+    return out;
+}
+
 bool undoStep() { return move(gDone, gUndone); }
 bool redoStep() { return move(gUndone, gDone); }
 

@@ -1,87 +1,19 @@
-#include "edit.h"
+#include "place.h"
 #include "history.h"
 
-#include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/stringUtils.h"
-#include "pxr/usd/ar/packageUtils.h"
-#include "pxr/usd/pcp/layerStack.h"
-#include "pxr/usd/pcp/node.h"
 #include "pxr/usd/sdf/assetPath.h"
 #include "pxr/usd/sdf/attributeSpec.h"
-#include "pxr/usd/sdf/fileFormat.h"
-#include "pxr/usd/sdf/layer.h"
-#include "pxr/usd/sdf/namespaceEdit.h"
 #include "pxr/usd/sdf/primSpec.h"
 #include "pxr/usd/sdf/schema.h"
 #include "pxr/usd/sdf/types.h"
 #include "pxr/usd/sdf/usdFileFormat.h"
-#include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/editContext.h"
-#include "pxr/usd/usd/editTarget.h"
-#include "pxr/usd/usd/prim.h"
-#include "pxr/usd/usd/primCompositionQuery.h"
-#include "pxr/usd/usd/resolveInfo.h"
 #include "pxr/usd/usd/variantSets.h"
-
-#include <algorithm>
-
-namespace {
-
-/// The layer that edits go to. Not always one of the local layers.
-std::string gTarget;
-
-void removeSpec(const SdfLayerHandle& layer, const SdfPath& path) {
-    if (!layer->HasSpec(path)) return;
-    SdfBatchNamespaceEdit batch;
-    batch.Add(SdfNamespaceEdit::Remove(path));
-    layer->Apply(batch);
-}
-
-// ---------------------------------------------------------------- results
-
-std::string fail(const std::string& why) {
-    return Json().beginObj().kv("ok", false).kv("error", why).endObj().out;
-}
-/// Collects what USD complained about while this exists, instead of logging it.
-struct Complaints {
-    TfErrorMark mark;
-    std::string take(const std::string& otherwise) {
-        const std::string text = mark.IsClean() ? otherwise : mark.begin()->GetCommentary();
-        mark.Clear();
-        return text;
-    }
-};
-
-/// Result of an edit to a composed prim. The layer whose opinion wins instead
-/// is what makes an edit seem to do nothing.
-std::string done(const SdfLayerHandle& winner = {}, const SdfLayerHandle& target = {},
-                 size_t hiddenSamples = 0, const SdfLayerHandle& hiddenIn = {}) {
-    Json j;
-    j.beginObj().kv("ok", true);
-    if (winner && winner != target) j.kv("winner", winner->GetIdentifier());
-    if (hiddenSamples) j.kv("hiddenSamples", hiddenSamples).kv("hiddenIn", hiddenIn->GetIdentifier());
-    return j.endObj().out;
-}
-
-bool hasValue(const SdfPropertySpecHandle& s) {
-    return s->HasDefaultValue() || s->HasField(SdfFieldKeys->TimeSamples) ||
-           s->HasField(SdfFieldKeys->Spline);
-}
-
-/// The strongest prim spec that has a field.
-template <class F> SdfLayerHandle strongest(const UsdPrim& p, F has) {
-    for (const auto& s : p.GetPrimStack()) if (has(s)) return s->GetLayer();
-    return {};
-}
 
 // ---------------------------------------------------------------- text
 
-bool isPlainText(const SdfValueTypeName& t) {
-    return t == SdfValueTypeNames->String || t == SdfValueTypeNames->Token ||
-           t == SdfValueTypeNames->Asset;
-}
-
-/// Reads a value by letting USD parse a tiny layer that contains it.
+/// Lets USD parse a tiny layer that contains the value.
 bool parse(const SdfValueTypeName& type, const std::string& text, VtValue* out) {
     if (type == SdfValueTypeNames->String) { *out = VtValue(text); return true; }
     if (type == SdfValueTypeNames->Token) { *out = VtValue(TfToken(text)); return true; }
@@ -124,6 +56,8 @@ std::string print(const SdfValueTypeName& type, const VtValue& v) {
     return text.substr(from, text.rfind("\n}") - from);
 }
 
+namespace {
+
 /// Reads a metadata value. The field's fallback says what type it has.
 bool parseField(const TfToken& key, const std::string& text, VtValue* out) {
     const VtValue& like = SdfSchema::GetInstance().GetFallback(key);
@@ -144,91 +78,7 @@ bool parseField(const TfToken& key, const std::string& text, VtValue* out) {
     return true;
 }
 
-/// The layer to edit directly, or null with a reason.
-SdfLayerHandle layerFor(const std::string& id, std::string* why) {
-    const SdfLayerHandle layer = SdfLayer::Find(id);
-    if (!layer) *why = "That layer is not loaded.";
-    else if (isLocked(layer)) { *why = "Layers inside of a .usdz cannot be edited."; return {}; }
-    return layer;
-}
-
-/// Everything an edit needs to know about where it goes: a place in a layer,
-/// and the composed prim it is about unless it edits that layer directly.
-struct Place {
-    std::string why;          // not empty if this cannot be edited
-    SdfLayerHandle layer;
-    SdfPath path;             // of the prim, in the layer
-    UsdPrim prim;
-    UsdEditTarget target;
-
-    Place(const std::string& id, const std::string& primPath) : path(primPath) {
-        if (!id.empty()) {
-            layer = layerFor(id, &why);
-            return;
-        }
-        prim = gStage->GetPrimAtPath(path);
-        why = editTargetFor(prim, &target);
-        layer = target.GetLayer();
-        path = target.MapToSpecPath(path);
-    }
-    explicit operator bool() const { return why.empty(); }
-};
-
 }  // namespace
-
-// ---------------------------------------------------------------- target
-
-bool isLocked(const SdfLayerHandle& layer) {
-    return layer->GetFileFormat()->IsPackage() || ArIsPackageRelativePath(layer->GetIdentifier());
-}
-
-SdfLayerHandle targetLayer() { return SdfLayer::Find(gTarget); }
-
-void setTarget(const std::string& id) {
-    const std::string last = gTarget;
-    gTarget = id;
-    checkTarget();
-    if (gTarget == id || last.empty()) return;
-    gTarget = last;
-    checkTarget();
-}
-
-void checkTarget() {
-    if (!gStage) return;
-    SdfLayerHandle layer = gTarget.empty() ? SdfLayerHandle() : SdfLayer::Find(gTarget);
-    const auto used = gStage->GetUsedLayers();
-    if (!layer || isLocked(layer) || std::find(used.begin(), used.end(), layer) == used.end())
-        layer = gStage->GetRootLayer();
-    if (isLocked(layer)) layer = gStage->GetSessionLayer();
-    gTarget = layer->GetIdentifier();
-}
-
-std::string editTargetFor(const UsdPrim& prim, UsdEditTarget* out) {
-    if (!prim) return "There is no such prim.";
-    if (prim.IsInstanceProxy() || prim.IsInPrototype())
-        return "This prim is part of an instance. Edit it in a layer that it comes from.";
-    const SdfLayerHandle layer = targetLayer();
-    if (gStage->HasLocalLayer(layer)) {
-        // This also maps the times of layers that are shifted or stretched.
-        *out = gStage->GetEditTargetForLocalLayer(layer);
-        return "";
-    }
-    // Through a reference, the prim may have another path in the layer.
-    bool found = false;
-    if (!prim.IsPseudoRoot()) {
-        for (const auto& arc : UsdPrimCompositionQuery(prim).GetCompositionArcs()) {
-            const PcpNodeRef node = arc.GetTargetNode();
-            if (!node.GetLayerStack()->HasLayer(layer)) continue;
-            const bool has = layer->HasSpec(node.GetPath());
-            if (has || !found) *out = UsdEditTarget(layer, node);
-            found = true;
-            if (has) break;
-        }
-    }
-    return found ? "" : prim.IsPseudoRoot()
-        ? "Metadata of the stage can only be set in its root layer."
-        : "Edits go to " + layer->GetDisplayName() + ", which this prim does not come from.";
-}
 
 // ---------------------------------------------------------------- edits
 
@@ -255,25 +105,11 @@ std::string setValue(const std::string& id, const std::string& primPath, const s
         return done();
     }
 
-    // Where this layer already has keys, set one. Otherwise set a plain value.
-    const bool keyed = !std::isnan(t) && at.layer->GetNumTimeSamplesForPath(path) > 0;
-    // A plain value in a stronger layer replaces all keys of the weaker ones.
-    SdfLayerHandle animatedIn;
-    const size_t samples = attr.GetNumTimeSamples();
-    if (samples && !keyed)
-        for (const auto& s : attr.GetPropertyStack(toTime(t)))
-            if (hasValue(s)) { animatedIn = s->GetLayer(); break; }
-    {
-        UsdEditContext context(gStage, at.target);
-        if (!attr.Set(v, keyed ? UsdTimeCode(t) : UsdTimeCode::Default()))
-            return fail(complaints.take("USD did not accept this value."));
-    }
+    Answer answer;
+    if (!assign(at, attr, v, t, &answer))
+        return fail(complaints.take("USD did not accept this value."));
     step.commit();
-    SdfLayerHandle winner;
-    for (const auto& s : attr.GetPropertyStack(toTime(t)))
-        if (hasValue(s)) { winner = s->GetLayer(); break; }
-    const bool hides = animatedIn && animatedIn != at.layer && winner == at.layer;
-    return done(winner, at.layer, hides ? samples : 0, animatedIn);
+    return done(answer);
 }
 
 std::string removeValue(const std::string& id, const std::string& primPath,
@@ -284,7 +120,7 @@ std::string removeValue(const std::string& id, const std::string& primPath,
     if (!at.layer->HasSpec(path)) return fail("The layer says nothing about this property.");
     Transaction step((std::isnan(t) ? "Remove " : "Remove a key of ") + name + " from " +
                      at.layer->GetDisplayName());
-    if (std::isnan(t)) removeSpec(at.layer, path);
+    if (std::isnan(t)) at.layer->GetPrimAtPath(at.path)->RemoveProperty(at.layer->GetPropertyAtPath(path));
     else at.layer->EraseTimeSample(path, t);
     step.commit();
     return done();
@@ -312,7 +148,7 @@ static std::string editMetadata(const std::string& id, const std::string& primPa
     step.commit();
     const UsdPrim prim = at.prim && text ? gStage->GetPrimAtPath(SdfPath(primPath)) : UsdPrim();
     if (!prim) return done();
-    return done(strongest(prim, [&](const auto& s) { return s->HasField(key); }), at.layer);
+    return done({winnerOver(at.layer, prim, [&](const auto& s) { return s->HasField(key); })});
 }
 std::string setMetadata(const std::string& id, const std::string& prim, const std::string& key,
                         const std::string& text, int gesture) {
@@ -341,33 +177,13 @@ std::string setVariant(const std::string& id, const std::string& path, const std
     step.commit();
     const UsdPrim prim = at.prim && !name.empty() ? gStage->GetPrimAtPath(SdfPath(path)) : UsdPrim();
     if (!prim) return done();
-    return done(strongest(prim, [&](const auto& s) {
+    return done({winnerOver(at.layer, prim, [&](const auto& s) {
         return s->GetVariantSelections().count(set) > 0;
-    }), at.layer);
-}
-
-std::string removePrim(const std::string& id, const std::string& path) {
-    const Place at(id, path);
-    if (!at) return fail(at.why);
-    if (!at.layer->HasSpec(at.path) || !at.path.IsPrimPath()) return fail("Only prims can be removed.");
-    Transaction step("Remove " + at.path.GetName() + " from " + at.layer->GetDisplayName());
-    removeSpec(at.layer, at.path);
-    step.commit();
-    return done();
+    })});
 }
 
 std::string undo() { return undoStep() ? done() : fail(""); }
 std::string redo() { return redoStep() ? done() : fail(""); }
-
-void forgetEdits() {
-    clearHistory();
-    gTarget.clear();
-}
-
-void writeEditState(Json& j) {
-    j.kv("target", gTarget);
-    writeHistory(j);
-}
 
 // ---------------------------------------------------------------- reading
 

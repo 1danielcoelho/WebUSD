@@ -199,6 +199,18 @@ static bool writeList(Json& j, const VtValue& v, const SdfLayerHandle& in) {
            writeListAs<SdfStringListOp>(j, v, in);
 }
 
+/// Writes the references and payloads that one spec brings in, or takes away.
+/// @param own whether edits go to this spec.
+static void writeReferences(Json& j, const SdfLayerHandle& layer, const SdfPath& path, bool own) {
+    for (const TfToken& field : {SdfFieldKeys->References, SdfFieldKeys->Payload}) {
+        const VtValue v = layer->GetField(path, field);
+        if (v.IsEmpty()) continue;
+        j.beginObj().kv("kind", field).kv("in", layer->GetIdentifier()).kv("own", own);
+        writeList(j, v, layer);
+        j.endObj();
+    }
+}
+
 static std::string assetString(const VtValue& v) {
     if (v.IsHolding<SdfAssetPath>()) {
         const auto& a = v.UncheckedGet<SdfAssetPath>();
@@ -705,6 +717,13 @@ std::string primInfo(const std::string& path, double t) {
     }
     j.endArr();
 
+    j.key("references").beginArr();
+    if (!p.IsPseudoRoot())
+        for (const auto& s : p.GetPrimStack())
+            writeReferences(j, s->GetLayer(), s->GetPath(), !ownPath.IsEmpty() &&
+                            s->GetLayer() == target.GetLayer() && s->GetPath() == ownPath);
+    j.endArr();
+
     j.key("attrs").beginArr();
     for (const UsdAttribute& a : p.GetAttributes()) {
         j.beginObj();
@@ -905,7 +924,11 @@ std::string specInfo(const std::string& id, const std::string& pathString,
     j.kv("spec", TfEnum::GetDisplayName(p->GetSpecifier()));
     j.key("metadata");
     writeFields(j, layer, path, own,
-                {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier, SdfFieldKeys->VariantSelection});
+                {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier, SdfFieldKeys->VariantSelection,
+                 SdfFieldKeys->References, SdfFieldKeys->Payload});
+    j.key("references").beginArr();
+    writeReferences(j, layer, path, own);
+    j.endArr();
     if (!path.IsAbsoluteRootPath()) writeSpecVariants(j, p, prim);
     j.key("attrs").beginArr();
     for (const auto& a : p->GetAttributes()) {

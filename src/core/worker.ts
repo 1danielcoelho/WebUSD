@@ -5,7 +5,7 @@ import wasmUrl from '../../native/dist/webusd.wasm?url';
 import { reader, type ReadFile } from '../files/sources';
 import { ancestors } from './paths';
 import type {
-  Changes, Diagnostic, Edit, EditResult, Frame, Geometry, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
+  Changes, Diagnostic, Edit, EditResult, Frame, Geometry, GizmoInfo, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
   PropertyInfo, Rows, SaveInfo, Scene, Source, StageInfo,
 } from './types';
 
@@ -34,7 +34,14 @@ interface Core {
   setMetadata(layer: string, prim: string, key: string, text: string, gesture: number): string;
   removeMetadata(layer: string, prim: string, key: string): string;
   setVariant(layer: string, prim: string, set: string, name: string): string;
+  addPrim(layer: string, parent: string, name: string, type: string, asset: string): string;
+  renamePrim(layer: string, prim: string, name: string): string;
+  deletePrim(prim: string): string;
   removePrim(layer: string, prim: string): string;
+  addReference(layer: string, prim: string, list: string, asset: string, path: string): string;
+  removeReference(layer: string, prim: string, list: string, op: string, index: number): string;
+  gizmoInfo(prim: string, time: number): string;
+  transformPrim(prim: string, tool: string, by: number[], step: number, time: number, gesture: number): string;
   undo(): string;
   redo(): string;
   valueText(layer: string, prim: string, name: string, time: number): string;
@@ -178,7 +185,12 @@ function apply(e: Edit, gesture: number): EditResult {
     case 'metadata': return JSON.parse(core.setMetadata(layer, e.prim, e.key, e.text, gesture));
     case 'removeMetadata': return JSON.parse(core.removeMetadata(layer, e.prim, e.key));
     case 'variant': return JSON.parse(core.setVariant(layer, e.prim, e.set, e.name));
-    case 'removePrim': return JSON.parse(core.removePrim(layer, e.prim));
+    case 'addPrim': return JSON.parse(core.addPrim(layer, e.prim, e.name, e.type, e.asset ?? ''));
+    case 'rename': return JSON.parse(core.renamePrim(layer, e.prim, e.name));
+    case 'delete': return JSON.parse(layer ? core.removePrim(layer, e.prim) : core.deletePrim(e.prim));
+    case 'addReference': return JSON.parse(core.addReference(layer, e.prim, e.list, e.asset, e.path));
+    case 'removeReference': return JSON.parse(core.removeReference(layer, e.prim, e.list, e.op, e.index));
+    case 'transform': return JSON.parse(core.transformPrim(e.prim, e.tool, e.by, e.step, e.time, gesture));
     case 'undo': return JSON.parse(core.undo());
     case 'redo': return JSON.parse(core.redo());
   }
@@ -275,6 +287,8 @@ const api = {
   specInfo: (layer: string, path: string, prim: string | null): PrimInfo | null =>
     JSON.parse(core.specInfo(layer, path, prim ?? '')),
 
+  /** Null for the root, which has no transform. */
+  gizmoInfo: (prim: string, time: number): GizmoInfo | null => JSON.parse(core.gizmoInfo(prim, time)),
   scene: (time: number): Scene => JSON.parse(core.buildScene(time)),
   geometry: (ids: number[]): Geometry[] => ids.map((id) => ({ id, ...core.geometry(id) })),
   evaluate(time: number): Frame {

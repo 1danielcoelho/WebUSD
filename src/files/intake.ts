@@ -141,6 +141,14 @@ async function listScenes(folder: FileSystemDirectoryHandle): Promise<string[]> 
   return found;
 }
 
+/** All USD files next to a scene, as far as they are known, below the mount. */
+export async function usdFiles(source: Source, loaded: string[]): Promise<string[]> {
+  const files = source.kind === 'folder' ? await listScenes(source.handle)
+    : source.kind === 'files' ? source.files.map(([p]) => p).filter((p) => USD.test(p))
+    : loaded.filter((id) => id.startsWith(source.mount + '/')).map((id) => id.slice(source.mount.length + 1));
+  return files.sort((a, b) => a.localeCompare(b));
+}
+
 /** One scene at the top of a folder is the one to open. Otherwise, ask. */
 function choose(source: Source, scenes: string[], pick: (path: string) => Target) {
   const top = scenes.filter((s) => !s.includes('/'));

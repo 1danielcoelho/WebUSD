@@ -1,10 +1,11 @@
 // What the app currently shows, and everything the user can make it do.
 import { batch, computed, signal } from '@preact/signals';
 import { report, usd } from './core/client';
-import { ancestors } from './core/paths';
+import { ancestors, isUnder } from './core/paths';
 import type { LayerNode, Layers, OpenResult, Scene, StageInfo } from './core/types';
 import * as intake from './files/intake';
 import type { Choice, Target } from './files/intake';
+import * as gizmo from './gizmo';
 import { Hierarchy } from './hierarchy';
 import { log, logOnce, startOver } from './log';
 import { Viewport } from './viewport/viewport';
@@ -60,6 +61,8 @@ export function createViewport(host: HTMLElement) {
   viewport = new Viewport(host, {
     onPick: (path) => void pick(path),
     onLeaveCamera: () => { camera.value = null; },
+    onDrag: (...drag) => gizmo.drag(...drag),
+    onDrop: (cancelled) => void gizmo.drop(cancelled),
     onMaterials: ({ missing, unsupported }) => {
       for (const file of missing) logOnce('warning', `Texture not found: ${shortPath(file)}`, { from: '3D view' });
       for (const prim of unsupported)
@@ -69,6 +72,7 @@ export function createViewport(host: HTMLElement) {
       progress.value = done < total ? `Loading geometry, ${done} of ${total}` : '';
     },
   });
+  gizmo.start();
 }
 
 export const fileName = computed(() => target.value?.root.split('/').at(-1) ?? '');
@@ -230,6 +234,7 @@ async function load(next: Target) {
   });
   startOver();
   unfolded.clear();
+  renamed.length = 0;
   viewport.clear();
   viewport.setGhosts(null);
   viewport.select(null);
@@ -284,6 +289,26 @@ function isUsed(all: Layers, id: string): boolean {
   return all.stack.some(has) || all.others.some(has);
 }
 
+/** What a change to the stage led to, and what to select then instead of what was. */
+export interface Outcome extends OpenResult { goTo?: { prim?: string; spec?: string } }
+
+/** Prims that were renamed. The selection also follows when that is undone. */
+const renamed: [from: string, to: string][] = [];
+/** Remembers a renamed prim, and keeps the rows below it unfolded. */
+export function noteRenamed(from: string, to: string) {
+  renamed.push([from, to]);
+  for (const rows of unfolded.values())
+    for (const p of [...rows]) if (isUnder(p, from)) rows.add(to + p.slice(from.length));
+}
+/** The first of the paths that a prim may have now for which `there` holds. */
+async function follow(path: string | null, there: (path: string) => Promise<unknown>): Promise<string | null> {
+  if (!path || (await there(path))) return path;
+  for (const pair of renamed.toReversed())
+    for (const [from, to] of [pair, pair.toReversed()])
+      if (isUnder(path, from) && (await there(to + path.slice(from.length)))) return to + path.slice(from.length);
+  return null;
+}
+
 /** True while the core is ahead of the viewport, whose items it renumbered. */
 let changing = false;
 
@@ -293,7 +318,7 @@ let changing = false;
  * @param action makes the change. Without a result, there was none.
  * @param reread whether textures may have changed, too.
  */
-export const change = (action: () => Promise<OpenResult | undefined>, reread = false) => inTurn(async () => {
+export const change = (action: () => Promise<Outcome | undefined>, reread = false) => inTurn(async () => {
   playing.value = false;
   await arriving;
   changing = true;
@@ -303,12 +328,13 @@ export const change = (action: () => Promise<OpenResult | undefined>, reread = f
     const result = await action();
     if (!result) return;
     if (!result.ok) throw new Error('USD could not open the scene again. Open it from the File menu.');
+    const go = result.goTo;
     const [info, all, scene, changes, still] = await Promise.all([usd.stageInfo(), usd.layers(),
-      usd.scene(at), usd.changes(), selected.value ? usd.primInfo(selected.value, at) : null]);
+      usd.scene(at), usd.changes(), go ? null : follow(selected.value, (p) => usd.primInfo(p, at))]);
     const id = layer.value && isUsed(all, layer.value) ? layer.value : null;
-    const kept = id && selectedSpec.value;
-    const spec = kept && (await usd.specInfo(id, kept, null)) ? kept : null;
-    const prim = still && selected.value;
+    const spec = !id ? null : !go ? await follow(selectedSpec.value, (p) => usd.specInfo(id, p, null))
+      : go.prim ? await specOf(go.prim, id) : go.spec ?? null;
+    const prim = !go ? still : go.prim ?? ((id && spec && (await usd.primFromSpec(id, spec))) || null);
     const [rows, touched, showScene] = await Promise.all([readRows(id, id ? spec : prim),
       readTouched(id), viewport.prepare(scene, info, at, changes, reread)]);
     batch(() => {

@@ -9,6 +9,8 @@ import {
 import { redo, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
 import { save, unsaved } from '../saving';
+import { remove, startRename } from '../prims';
+import { AddDialogs } from './AddPrim';
 import { Console, ConsoleButton } from './Console';
 import { Help, help } from './Help';
 import { Icon } from './icons';
@@ -18,6 +20,7 @@ import { LayerText } from './LayerText';
 import { Dialog, Menu } from './Popups';
 import { PrimTree } from './PrimTree';
 import { LeaveDialog, SaveDialog } from './Save';
+import { Tools, toolKey } from './Tools';
 
 const Check = ({ label, value, set }: { label: string; value: boolean; set: (on: boolean) => void }) => (
   <label class="check"><input type="checkbox" checked={value}
@@ -248,10 +251,14 @@ export function App() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if ((e.target as Element).closest('input, select, textarea, dialog')) return;
       const popup = document.querySelector('dialog[open], .menu[open], .context');
+      if (e.key === 'Escape' && viewport.cancelDrag()) return;
       if (e.key === 'Escape' && !popup) stepOut();
       else if (e.key === '?') help.value = 'controls';
       else if (e.key === 'f') viewport.frame(selected.value);
       else if (e.key === 'a') viewport.frame(null);
+      else if (e.key === 'F2') startRename();
+      else if (e.key === 'Delete' && !popup) remove();
+      else if (toolKey(e.key)) return;
       // On a button, the space bar presses it.
       else if (e.key === ' ' && !(e.target as Element).closest('button, summary')) { e.preventDefault(); togglePlay(); }
     });
@@ -273,6 +280,7 @@ export function App() {
               <button aria-pressed={!asText.value} onClick={() => { asText.value = false; }}>3D</button>
               <button aria-pressed={asText.value} onClick={() => { asText.value = true; }}>Text</button>
             </div>}
+            {!(layer.value && asText.value) && <Tools />}
             <span class="space" />
             {cameras.value.length > 0 && !(layer.value && asText.value) &&
               <select aria-label="Camera" value={camera.value ?? ''}
@@ -289,6 +297,7 @@ export function App() {
       </main>
       <Console />
       <SceneChoice />
+      <AddDialogs />
       <Help />
       <SaveDialog />
       <LeaveDialog />

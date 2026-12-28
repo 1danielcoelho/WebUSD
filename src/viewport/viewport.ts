@@ -6,7 +6,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { usd } from '../core/client';
 import { isUnder } from '../core/paths';
-import type { CameraInfo, Changes, Frame, LightInfo, Scene, SceneItem, StageInfo } from '../core/types';
+import type { CameraInfo, Changes, Frame, GizmoInfo, LightInfo, Scene, SceneItem, StageInfo, TransformTool } from '../core/types';
+import { Gizmo } from './gizmo';
 import { fill, toBufferGeometry } from './geometry';
 import { makeLight, updateLight } from './lights';
 import { Materials } from './materials';
@@ -23,6 +24,10 @@ export interface ViewportOptions {
   /** The user moved the view while looking through a scene camera. */
   onLeaveCamera(): void;
   onProgress(done: number, total: number): void;
+  /** The selected prim is being moved. The picture already shows it. See Edit for `by`. */
+  onDrag(tool: TransformTool, by: number[], step: number): void;
+  /** The user let go. The picture stays as it is until endDrag(). */
+  onDrop(cancelled: boolean): void;
   /** Something about the materials changed, such as a texture not being found. */
   onMaterials(materials: Materials): void;
 }
@@ -30,6 +35,9 @@ export interface ViewportOptions {
 const ACCENT = 0xffc24d;
 const isDrawable = (o?: THREE.Object3D): o is Drawable =>
   o instanceof THREE.Mesh || o instanceof THREE.LineSegments || o instanceof THREE.Points;
+
+/** Tells items apart, also across changes to the stage. */
+const keyOf = (i: SceneItem) => `${i.path}|${i.instancer ?? ''}`;
 
 const CAMERA = 0x8ea6c4;
 const lines = (...points: number[][]) => new THREE.BufferGeometry()
@@ -52,6 +60,9 @@ export class Viewport {
   private root = new THREE.Group();
   private camera = new THREE.PerspectiveCamera(40, 1, 0.1, 1000);
   private controls: OrbitControls;
+  private gizmo: Gizmo;
+  /** A drag of the selected prim: how far it went, and from where each object. */
+  private drag: { delta: THREE.Matrix4; from: Map<string, THREE.Matrix4> } | null = null;
   private entries: Entry[] = [];
   private geometries = new Map<string, THREE.BufferGeometry>();
   private bounds = new THREE.Box3();
@@ -100,6 +111,19 @@ export class Viewport {
 
     this.controls = new OrbitControls(this.camera, renderer.domElement);
     this.controls.addEventListener('change', () => this.invalidate());
+    this.gizmo = new Gizmo(this.camera, renderer.domElement, scene, this.root, {
+      onGrab: () => this.startDrag(),
+      onDrag: (tool, by, delta, step) => {
+        this.drag?.delta.copy(delta);
+        this.updateSelection();
+        options.onDrag(tool, by, step);
+      },
+      onDrop: (cancelled) => {
+        this.gizmo.enabled = false;
+        options.onDrop(cancelled);
+      },
+      onChange: () => this.invalidate(),
+    });
     this.listen();
     new ResizeObserver(() => this.resize()).observe(host);
     this.setGrid(1);
@@ -208,8 +232,7 @@ export class Viewport {
     // The rest of an item can be updated in place.
     const look = (i: SceneItem) =>
       JSON.stringify({ ...i, id: 0, matrix: 0, visible: 0, moves: 0, deforms: 0, camera: 0 });
-    const place = (i: SceneItem) => `${i.path}|${i.instancer ?? ''}`;
-    const old = new Map(this.entries.map((e) => [place(e.item), e]));
+    const old = new Map(this.entries.map((e) => [keyOf(e.item), e]));
     const releaseMaterials = materials.forget(dirty, reread);
 
     const kept = new Set<Entry>();
@@ -222,7 +245,7 @@ export class Viewport {
       else wanted.set(item.geom, item.id);
     }
     const entries = scene.items.map((item): Entry => {
-      const was = old.get(place(item));
+      const was = old.get(keyOf(item));
       if (!was?.object || kept.has(was) || look(was.item) !== look(item)) return { item };
       if (item.geom && (wanted.has(item.geom) || item.materials?.some((m) => m && dirty(m)))) return { item };
       kept.add(was);
@@ -534,6 +557,7 @@ export class Viewport {
       this.grid.removeFromParent();
       this.grid.dispose();
     }
+    this.gizmo.gridStep = cell / 10;
     this.grid = new THREE.GridHelper(cell * 40, 40, 0x565c64, 0x34393f);
     this.grid.visible = this.showGrid;
     this.scene.add(this.grid);
@@ -570,12 +594,64 @@ export class Viewport {
     this.invalidate();
   }
   private updateSelection() {
+    this.showDrag();
     const box = this.selected && this.selected !== '/' ? this.boxOf(this.selected) : null;
     // A frustum shows by its colour that it is selected.
     const isFrustum = this.entries.some(({ item, object }) =>
       item.kind === 'camera' && item.path === this.selected && object?.visible);
     this.selection.visible = !!box && !box.isEmpty() && !isFrustum;
     if (box) this.selection.box.copy(box);
+  }
+
+  // -------------------------------------------------------------- moving things
+
+  /** Puts the handles on the selected prim, or takes them away. */
+  setGizmo(info: GizmoInfo | null) {
+    // It cannot be moved by its handles while they are where the view is from.
+    const inside = this.through && this.selected && isUnder(this.through.item.path, this.selected);
+    this.gizmo.setInfo(inside ? null : info);
+  }
+  setTool(tool: TransformTool | null) { this.gizmo.setTool(tool); }
+  setLocalAxes(on: boolean) { this.gizmo.setLocal(on); }
+  /** Puts back what is being dragged. False if nothing is. */
+  cancelDrag() { return this.gizmo.cancel(); }
+  get isDragging() { return this.gizmo.isDragging; }
+
+  /** The objects that go along with the selected prim. */
+  private *dragged() {
+    const top = this.selected;
+    if (!top) return;
+    for (const { item, object } of this.entries)
+      // A sun has no place, only a direction. That follows with the edit.
+      if (object && !(object instanceof THREE.DirectionalLight) && isUnder(item.instancer ?? item.path, top))
+        yield [keyOf(item), object] as const;
+  }
+  private startDrag() {
+    this.drag = { delta: new THREE.Matrix4(), from: new Map([...this.dragged()].map(([k, o]) => [k, o.matrix.clone()])) };
+  }
+  /** Moves the objects ahead of the edits, which take longer. */
+  private showDrag() {
+    if (!this.drag) return;
+    for (const [key, object] of this.dragged()) {
+      const from = this.drag.from.get(key);
+      if (!from) continue;
+      object.matrix.multiplyMatrices(this.drag.delta, from);
+      object.matrixWorldNeedsUpdate = true;
+    }
+  }
+  /** Shows everything where the stage has it, now that the edits are through. */
+  endDrag() {
+    this.drag = null;
+    this.gizmo.enabled = true;
+    for (const { item, object } of this.entries) {
+      if (!object || object instanceof THREE.DirectionalLight) continue;
+      if (item.instancer) object.matrix.identity();
+      else object.matrix.fromArray(item.matrix);
+      object.matrixWorldNeedsUpdate = true;
+    }
+    this.placeCameras();
+    this.updateSelection();
+    this.invalidate();
   }
 
   /** World bounds of a prim and all below it, or of everything visible. */
@@ -674,6 +750,7 @@ export class Viewport {
   private fitClipping() {
     const sphere = this.bounds.isEmpty() ? new THREE.Sphere(undefined, 5)
       : this.bounds.getBoundingSphere(new THREE.Sphere());
+    if (this.gizmo.position) sphere.expandByPoint(this.gizmo.position);
     const away = this.camera.position.distanceTo(sphere.center);
     this.camera.far = (away + sphere.radius) * 4;
     this.camera.near = Math.max(this.camera.far / 20000, (away - sphere.radius) * 0.5);
@@ -703,12 +780,18 @@ export class Viewport {
     const canvas = this.renderer.domElement;
     let down: PointerEvent | null = null;
     // In front of OrbitControls, so that the first drag already orbits.
-    canvas.addEventListener('pointerdown', (e) => { down = e; }, { capture: true });
+    canvas.addEventListener('pointerdown', (e) => {
+      down = e;
+      // Not looking around while the pointer is on a handle.
+      if (e.button === 0) this.controls.enabled = !this.gizmo.isHovered;
+    }, { capture: true });
     canvas.addEventListener('pointermove', (e) => {
-      if (down && this.through && Math.hypot(e.x - down.x, e.y - down.y) > 4) this.leaveCamera();
+      if (down && this.through && this.controls.enabled && Math.hypot(e.x - down.x, e.y - down.y) > 4) this.leaveCamera();
     }, { capture: true });
     canvas.addEventListener('wheel', () => this.leaveCamera(), { capture: true, passive: true });
+    canvas.addEventListener('pointercancel', () => { down = null; this.controls.enabled = true; });
     canvas.addEventListener('pointerup', (e) => {
+      this.controls.enabled = true;
       if (down?.button === 0 && Math.hypot(e.x - down.x, e.y - down.y) <= 4) this.pick(e);
       down = null;
     });

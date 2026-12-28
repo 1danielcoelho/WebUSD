@@ -2,7 +2,9 @@
 #include "edit.h"
 #include "history.h"
 #include "inspect.h"
+#include "prims.h"
 #include "scene.h"
+#include "transform.h"
 
 #include "pxr/base/plug/registry.h"
 #include "pxr/base/tf/diagnosticMgr.h"
@@ -159,6 +161,11 @@ val readAsset(const std::string& path) {
         .call<val>("slice");
 }
 
+std::string transform(const std::string& prim, const std::string& tool, const val& by, double step,
+                      double time, int gesture) {
+    return transformPrim(prim, tool, emscripten::vecFromJSArray<double>(by), step, time, gesture);
+}
+
 std::string takeDiagnostics() {
     Json j;
     j.beginArr();
@@ -196,7 +203,14 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setMetadata", &setMetadata);
     function("removeMetadata", &removeMetadata);
     function("setVariant", &setVariant);
+    function("addPrim", &addPrim);
+    function("renamePrim", &renamePrim);
+    function("deletePrim", &deletePrim);
     function("removePrim", &removePrim);
+    function("addReference", &addReference);
+    function("removeReference", &removeReference);
+    function("gizmoInfo", &gizmoInfo);
+    function("transformPrim", &transform);
     function("undo", &undo);
     function("redo", &redo);
     function("valueText", &valueText);

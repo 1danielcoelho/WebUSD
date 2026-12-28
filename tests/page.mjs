@@ -72,6 +72,22 @@ async function check(name, run) {
       await page.waitForSelector('.save');
       await t.ready();
     },
+    /** Drags from the middle of the 3D view, where the handles are after framing. */
+    pull: async (dx, dy, { drop = true, hold = null } = {}) => {
+      const box = await (await page.$('.canvas')).boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x - 1, y);
+      await page.mouse.move(x, y);
+      if (hold) await page.keyboard.down(hold);
+      await page.mouse.down();
+      for (let i = 1; i <= 8; ++i) {
+        await page.mouse.move(x + dx * i / 8, y + dy * i / 8);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (hold) await page.keyboard.up(hold);
+      if (drop) await page.mouse.up();
+      await t.ready();
+    },
     press: async (key) => {
       await page.keyboard.down('Control');
       await page.keyboard.press(key);
@@ -371,7 +387,7 @@ await Promise.all([
     assert.ok((await t.text('.inspector header .tag')).includes('read-only'));
     await t.layer('layout.usda', '.pencil');
     await t.page.waitForSelector('.inspector .add .button');
-    await t.click('Add', '.inspector');
+    await t.click('Add', '.metadata');
     await t.click('documentation', '.context');
     await t.until(() => document.querySelector('.inspector [aria-label^="documentation"]'));
     await t.type('documentation', 'Where things stand');
@@ -552,12 +568,13 @@ await Promise.all([
     await t.click('/World/Ball', '.console');
     await t.about('Selected prim', 'Ball');
     // Frustums can be hidden.
+    await t.page.keyboard.press('q');
     const shot = async () => (await (await t.page.$('.canvas')).screenshot()).toString('base64');
     const shown = await shot();
     await t.click('Cameras', '.top', 'label');
-    assert.notEqual(await shot(), shown);
+    assert.ok(await shot() !== shown);
     await t.click('Cameras', '.top', 'label');
-    assert.equal(await shot(), shown);
+    assert.ok(await shot() === shown);
   }),
   check('playback', async (t) => {
     await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -565,6 +582,187 @@ await Promise.all([
     await t.page.click('[aria-label="Play"]');
     await t.until(() => +document.querySelector('.now').value > 10);
     await t.page.click('[aria-label="Pause"]');
+  }),
+  check('moving, rotating and scaling by hand', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    await t.page.keyboard.press('q');
+    await t.row('/World/CrateB');
+    await t.about('Selected prim', 'CrateB');
+    await t.ready();
+    await t.page.keyboard.press('f');
+    // Without a tool, this looks around.
+    await t.pull(20, 0);
+    assert.equal(await t.page.$('.save'), null);
+    // The handles of the ball are in its middle, those of a crate at its bottom.
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.ready();
+    await t.page.keyboard.press('f');
+    const ball = async () => Number(await t.value('xformOp:translate 1'));
+    const before = await ball();
+    await t.page.keyboard.press('w');
+    await t.pull(90, 0);
+    assert.notEqual(await ball(), before);
+    assert.match(await t.page.$eval('.toast', (e) => e.textContent), /replaces the animation from animation\.usda/);
+    // The same move, but where the keys are.
+    await t.click('Set a key there', '.toast');
+    await t.until(() => document.querySelector('.tab:has(.pencil[aria-pressed=true])')?.textContent.trim() === 'animation.usda');
+    await t.ready();
+    await t.until((x) => Number(document.querySelector('.inspector [aria-label="xformOp:translate 1"]')?.value) !== x, before);
+    assert.equal(await t.page.$('.toast'), null);
+    await t.press('z');
+    await t.until(() => !document.querySelector('.save'));
+    await t.ready();
+    assert.equal(await ball(), before);
+    // Escape puts it back in the middle of a drag, and does not deselect.
+    await t.pull(60, 20, { drop: false });
+    await t.page.keyboard.press('Escape');
+    await t.page.mouse.up();
+    await t.ready();
+    await t.until(() => !document.querySelector('.save'));
+    await t.until((x) => Number(document.querySelector('.inspector [aria-label="xformOp:translate 1"]').value) === x, before);
+    await t.about('Selected prim', 'Ball');
+    // A new op comes with its first use. Ctrl makes steps.
+    for (const [key, name] of [['r', 'xformOp:scale 1'], ['e', 'xformOp:rotateXYZ 2']]) {
+      await t.page.keyboard.press(key);
+      await t.pull(70, 0, { hold: key === 'r' ? 'Control' : null });
+      await t.page.waitForSelector(`.inspector [aria-label="${name}"]`);
+    }
+    const scale = Number(await t.value('xformOp:scale 1'));
+    assert.ok(scale !== 1 && Math.abs(scale * 10 - Math.round(scale * 10)) < 1e-6, String(scale));
+    await t.press('z');
+    await t.until(() => !document.querySelector('.inspector [aria-label^="xformOp:rotateXYZ"]'));
+    await t.press('z');
+    await t.until(() => !document.querySelector('.save'));
+    // A plain click on the handles selects what is behind them.
+    await t.page.keyboard.press('Escape');
+    await t.about('Composed scene', 'scene.usda');
+    await t.pull(0, 0);
+    await t.about('Selected prim', 'Ball');
+    await t.pull(0, 0);
+    await t.about('Selected prim', 'Ball');
+    assert.equal(await t.page.$('.save'), null);
+    // What cannot be moved says why.
+    await t.row('/World/Lights');
+    await t.about('Selected prim', 'Lights');
+    await t.page.waitForSelector('.tools.off');
+    await t.page.keyboard.press('w');
+    await t.until(() => /Scope has no position/.test(document.querySelector('.toast')?.textContent));
+  }),
+  check('adding, renaming and deleting prims', async (t) => {
+    await t.page.goto(URL_ + '?url=sample/scene.usda');
+    await t.ready();
+    await t.page.click('[aria-label="Add a prim"]');
+    await t.click('Sphere light', '.dialog');
+    await t.page.waitForSelector('.rename');
+    await t.ready();
+    await t.page.keyboard.type('Lamp');
+    await t.page.keyboard.press('Enter');
+    await t.about('Selected prim', 'Lamp');
+    await t.ready();
+    // The selection follows, also when that is undone.
+    await t.press('z');
+    await t.about('Selected prim', 'SphereLight');
+    await t.ready();
+    await t.press('y');
+    await t.about('Selected prim', 'Lamp');
+    await t.ready();
+    await t.page.keyboard.press('Delete');
+    await t.about('Composed scene', 'scene.usda');
+    await t.ready();
+    assert.ok(!(await t.text('.row-name')).includes('Lamp'));
+    // This one has to change its name in two layers.
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.page.keyboard.press('F2');
+    await t.page.waitForSelector('.rename');
+    await t.page.keyboard.type('Sun');
+    await t.page.keyboard.press('Enter');
+    await t.about('Selected prim', 'Sun');
+    assert.match(await t.page.$eval('.toast', (e) => e.textContent), /Renamed in .*animation\.usda/);
+    await t.ready();
+    // Names that USD does not take are refused, with the reason.
+    await t.page.keyboard.press('F2');
+    await t.page.waitForSelector('.rename');
+    await t.page.keyboard.type('1 2');
+    await t.page.keyboard.press('Enter');
+    await t.until(() => /cannot be the name/.test(document.querySelector('.toast')?.textContent));
+    // What comes through a reference cannot go, but can be switched off.
+    await t.page.$eval('.row[title="/World/CrateB"] .fold', (e) => e.click());
+    await t.row('/World/CrateB/Box');
+    await t.about('Selected prim', 'Box');
+    await t.page.keyboard.press('Delete');
+    await t.until(() => /only be deleted in there/.test(document.querySelector('.toast')?.textContent));
+    await t.click('Deactivate', '.toast');
+    await t.page.waitForSelector('.row.inactive[title="/World/CrateB/Box"]');
+    await t.ready();
+    // In a layer, only that layer loses it.
+    await t.layer('animation.usda', '.pencil');
+    await t.ready();
+    await t.layer('animation.usda');
+    await t.row('/World/Sun');
+    await t.about('Selected prim, in animation.usda', 'Sun');
+    await t.page.keyboard.press('F2');
+    await t.page.waitForSelector('.rename');
+    await t.page.keyboard.type('Moon');
+    await t.page.keyboard.press('Enter');
+    await t.about('Selected prim, in animation.usda', 'Moon');
+    await t.ready();
+    await t.page.keyboard.press('Delete');
+    await t.until(() => ![...document.querySelectorAll('.row-name')].some((r) => r.textContent === 'Moon'));
+    await t.page.click('.tab.composed');
+    await t.ready();
+    await t.row('/World/Moon');
+    await t.about('Selected prim', 'Moon');
+  }),
+  check('references, up to the file on disk', async (t) => {
+    await t.page.goto(URL_);
+    await t.folders();
+    await t.click('Open folder');
+    await t.ready();
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.click('Add', '.inspector');
+    await t.until(() => document.querySelectorAll('.choices button').length === 8);
+    // The prim itself is in there, so this must not work.
+    await t.page.keyboard.type('scene.usda');
+    await t.click('scene.usda', '.choices');
+    await t.click('Add to', '.dialog');
+    await t.until(() => /itself/.test(document.querySelector('.dialog .error')?.textContent));
+    await t.page.$eval('.dialog input', (e) => { e.focus(); e.select(); });
+    await t.page.keyboard.type('crate');
+    await t.until(() => document.querySelectorAll('.choices button').length === 1);
+    await t.page.click('.choices button');
+    await t.click('Payload', '.dialog');
+    await t.click('Add to', '.dialog');
+    await t.until(() => !document.querySelector('.dialog'));
+    await t.ready();
+    await t.until(() => /crate\.usda/.test(document.querySelector('.reference')?.textContent));
+    await t.page.waitForSelector('.row[title="/World/Ball"] .fold[aria-hidden=false], .row[title="/World/Ball"] [title="Has payloads"]');
+    // Another prim made from a file goes right next to it.
+    await t.page.click('[aria-label="Add a prim"]');
+    await t.click('From a file', '.dialog');
+    await t.page.waitForSelector('.dialog [aria-label="File"]');
+    await t.page.type('.dialog [aria-label="File"]', 'tentacle.');
+    await t.until(() => document.querySelectorAll('.choices button').length === 1);
+    await t.page.click('.choices button');
+    await t.click('Add to', '.dialog');
+    await t.page.waitForSelector('.rename');
+    await t.page.keyboard.press('Enter');
+    await t.about('Selected prim', 'tentacle');
+    await t.ready();
+    await t.press('s');
+    await t.page.waitForSelector('.dialog');
+    await t.click('Overwrite', '.dialog');
+    await t.until(() => !document.querySelector('.save'));
+    const saved = await t.file('scene.usda');
+    assert.match(saved, /over "Ball" \(\s*prepend payload = @\.\/assets\/crate\.usda@/);
+    assert.match(saved, /def Xform "tentacle" \(\s*prepend references = @\.\/assets\/tentacle\.usda@/);
+    await t.row('/World/Ball');
+    await t.about('Selected prim', 'Ball');
+    await t.page.click('.inspector [aria-label^="Remove this payload"]');
+    await t.until(() => !document.querySelector('.reference'));
   }),
   check('file first, then its folder', async (t) => {
     await t.page.goto(URL_);
@@ -629,7 +827,7 @@ await Promise.all([
     await t.ready();
     await t.row('/World/Floor');
     await t.about('Selected prim', 'Floor');
-    await t.click('Add', '.inspector');
+    await t.click('Add', '.metadata');
     await t.click('comment', '.context');
     await t.until(() => /2 layers/.test(document.querySelector('.save')?.textContent));
     await t.press('s');

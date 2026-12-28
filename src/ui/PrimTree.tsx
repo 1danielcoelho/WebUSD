@@ -5,11 +5,30 @@ import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow
 import { ancestors } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import { edit, editedLayer, placeOf } from '../edits';
+import { remove, rename, renaming, selectedPrim, startAdding, startRename } from '../prims';
 import { Icon, primIcon } from './icons';
 import { ContextMenu } from './Popups';
 
 const ROW = 24;
 const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
+
+/** The name of a row while it is being changed. */
+function NameField({ name }: { name: string }) {
+  const done = useRef(false);
+  const finish = (to: string) => {
+    if (done.current) return;
+    done.current = true;
+    void rename(to.trim());
+  };
+  return <input class="field rename" aria-label="Name" value={name} spellcheck={false}
+    ref={(el) => { if (el && document.activeElement !== el && !done.current) { el.focus(); el.select(); } }}
+    onClick={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}
+    onKeyDown={(e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') finish(e.currentTarget.value);
+      if (e.key === 'Escape') finish('');
+    }} onBlur={(e) => finish(e.currentTarget.value)} />;
+}
 
 export function PrimTree() {
   const id = layer.value;
@@ -103,10 +122,11 @@ export function PrimTree() {
   const first = Math.max(0, Math.floor(scroll.value / ROW) - 8);
   const last = Math.min(lines.length, first + Math.ceil(height.value / ROW) + 16);
   const row = menu.value?.row;
+  const about = row && selectedPrim();
   const place = row && placeOf(id, row.path, selected.value);
   return (
     <section class="tree-panel" aria-label="Hierarchy">
-      <label class="search">
+      <div class="tree-top"><label class="search">
         <Icon name="search" />
         <input type="search" value={query}
           placeholder={id ? `Find in ${layerNames.value.get(id)}` : 'Find in the composed scene'}
@@ -115,6 +135,7 @@ export function PrimTree() {
         {matches && <span class="found" role="status">
           {matches.size ? `${matches.size.toLocaleString()}${rows!.moreMatches ? '+' : ''} found` : 'None found'}</span>}
       </label>
+      <button class="icon-button" title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
       <div class="tree" ref={box} tabIndex={0} role="tree" onKeyDown={onKey}
         onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
         onScroll={(e) => { scroll.value = e.currentTarget.scrollTop; }}>
@@ -132,7 +153,7 @@ export function PrimTree() {
                 onDblClick={(e) => e.stopPropagation()}
                 onClick={(e) => { e.stopPropagation(); void rows!.toggle(row.path); }}><Icon name="chevron" /></button>
               <Icon name={row.variant ? 'variant' : primIcon(row.type)} />
-              <span class="row-name">{row.name}</span>
+              {renaming.value === row.path ? <NameField name={row.name} /> : <span class="row-name">{row.name}</span>}
               <span class="row-type">{row.label}</span>
               {row.tags.map((t) => <span key={t} class="tag" title={TAGS[t]}>{t}</span>)}
             </div>
@@ -149,15 +170,18 @@ export function PrimTree() {
         </>}
         <button onClick={() => void rows!.expandAll('/')}>Expand whole hierarchy</button>
         <button onClick={() => rows!.collapseAll('/')}>Collapse whole hierarchy</button>
+        {!row && <><hr /><button onClick={() => startAdding('/')}>Add prim…</button></>}
         {row && <>
           <hr />
           <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
           <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
           <hr />
+          <button disabled={!place} onClick={() => startAdding(row.path)}>Add prim below…</button>
+          <button disabled={!about} onClick={startRename}>Rename <kbd>F2</kbd></button>
           <button disabled={!place} onClick={() => void edit({ kind: 'metadata', ...place!, key: 'active',
             text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
-          {id && id === editedLayer.value && !row.variant && <button onClick={() => void edit({ kind: 'removePrim', layer: id, prim: row.path })}>
-            Remove from {layerNames.value.get(id)}</button>}
+          <button disabled={!about} onClick={remove}>{id && id === editedLayer.value
+            ? `Remove from ${layerNames.value.get(id)}` : 'Delete'} <kbd>Del</kbd></button>
         </>}
       </ContextMenu>}
     </section>

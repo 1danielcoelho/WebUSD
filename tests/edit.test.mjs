@@ -281,7 +281,7 @@ test('sends edits through a reference into its layer', () => {
 
 test('describes references and variants for reading', () => {
   const meta = (layer, prim, key) => JSON.parse(usd.specInfo(layer, prim, prim)).metadata.find((m) => m.key === key);
-  assert.deepEqual(meta(LAYOUT, '/World/CrateA', 'references').list,
+  assert.deepEqual(JSON.parse(usd.specInfo(LAYOUT, '/World/CrateA', '')).references[0].list,
     [{ op: 'prepend', items: [{ asset: '../assets/crate.usda', layer: CRATE }] }]);
   assert.deepEqual(meta(CRATE, '/Crate', 'variantSetNames').list, [{ op: 'prepend', items: [{ text: 'finish' }] }]);
   const crate = JSON.parse(usd.specInfo(CRATE, '/Crate', '/World/CrateA'));

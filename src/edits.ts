@@ -1,6 +1,6 @@
 // Changes to the scene. They live in memory; saving.ts puts them into files.
 import { computed } from '@preact/signals';
-import { change, focusLayer, inTurn, layer, layerNames, layers, revision, say, targetFollows, toast } from './app';
+import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, revision, say, targetFollows, toast } from './app';
 import { usd } from './core/client';
 import type { Edit, EditResult, LayerNode } from './core/types';
 import { log } from './log';
@@ -53,7 +53,10 @@ async function run(e: Edit, gesture = 0): Promise<EditResult> {
   await change(async () => {
     const { stage, ...rest } = await usd.edit(e, gesture);
     result = rest;
-    return stage;
+    if (!stage || (e.kind !== 'addPrim' && e.kind !== 'rename')) return stage;
+    const { prim, spec } = rest;
+    if (e.kind === 'rename') noteRenamed(e.prim, (prim ?? spec)!);
+    return { ...stage, goTo: { prim, spec } };
   });
   return result;
 }
@@ -67,22 +70,34 @@ export async function edit(e: Edit): Promise<EditResult> {
   if (result.ok && e.kind === 'undo') log('info', `Undid: ${undoing}`);
   else if (result.ok && e.kind === 'redo') log('info', `Redid: ${redoing}`);
   else finish(e, result);
+  if (result.error && !SHOWS_ERRORS.has(e.kind)) say(result.error, e.kind === 'delete' && !e.layer
+    ? { label: 'Deactivate it instead', run: () => void edit({ kind: 'metadata', layer: null, prim: e.prim, key: 'active', text: 'false' }) }
+    : undefined, 'warning');
   return result;
 }
+/** Edits from places that show by themselves what is wrong. */
+const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addReference']);
+
+/** "a", "a and b" or "a, b and c". */
+const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
 
 /** Puts an edit into the console, and tells what one may not expect. */
 function finish(e: Edit, result: EditResult) {
   if (!result.ok) return;
   const to = 'text' in e ? ` to ${e.text.length > 80 ? e.text.slice(0, 80) + '…' : e.text || '""'}`
-    : e.kind === 'variant' ? ` to ${e.name || 'none'}` : '';
+    : e.kind === 'variant' ? ` to ${e.name || 'none'}` : result.value ? `: ${result.value}` : '';
   const where = ('layer' in e && e.layer) || layers.value!.target;
-  log('info', `${layers.value!.undo}${to}${/^Remove/.test(layers.value!.undo) ? '' : `, in ${nameOf(where)}`}`,
-    { from: 'Edit', prim: 'layer' in e && !e.layer && e.prim !== '/' ? e.prim : undefined });
+  const places = listOf((result.layers ?? [where]).map(nameOf));
+  log('info', `${layers.value!.undo}${to}${/^Remove/.test(layers.value!.undo) ? '' : `, in ${places}`}`,
+    { from: 'Edit', prim: result.prim ?? ('layer' in e && !e.layer && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
+  // More than what the user would expect.
+  if (result.layers?.some((l) => l !== layers.value!.target))
+    toast.value = { text: `${e.kind === 'rename' ? 'Renamed' : 'Deleted'} in ${places}.`, action: { label: 'Undo', run: undo } };
   explain(e, result);
 }
 
 /** Says so when an edit did not do what one may expect, and offers a way. */
-function explain(e: Edit, { winner, hiddenSamples, hiddenIn }: EditResult) {
+function explain(e: Edit, { winner, hiddenSamples, hiddenIn, layers: changed }: EditResult) {
   const target = layers.value!.target;
   // The same edit once more, but in the layer where it has an effect.
   const redirect = (to: string) => async () => {
@@ -97,7 +112,7 @@ function explain(e: Edit, { winner, hiddenSamples, hiddenIn }: EditResult) {
   else if (hiddenSamples && hiddenIn) say(
     `This value in ${nameOf(target)} replaces the animation from ${nameOf(hiddenIn)} (${hiddenSamples} keys).`,
     isEditable(hiddenIn) ? { label: 'Set a key there instead', run: redirect(hiddenIn) } : undefined, 'warning');
-  else if (shown && shown !== target && !('layer' in e && e.layer)) toast.value = {
+  else if (shown && shown !== target && !changed && !('layer' in e && e.layer)) toast.value = {
     text: `Changed in ${nameOf(target)}. You are looking at ${nameOf(shown)}, which stays the same.`,
     action: { label: `Show ${nameOf(target)}`, run: () => void focusLayer(target) },
   };
@@ -105,31 +120,51 @@ function explain(e: Edit, { winner, hiddenSamples, hiddenIn }: EditResult) {
 
 let gestures = 0;
 
+/** How long an edit may take for `preview` gestures to make more than one, in ms. */
+const QUICK = 80;
+
 /**
  * Takes a stream of edits, such as from dragging, that undo as one step. Drops
  * those that come while an earlier one is still being drawn.
+ * @param preview whether the picture is ahead of the edits anyway. If those are
+ * slow, only the last one is made then, so that the drag itself stays smooth.
  */
 export class Gesture {
   private id = ++gestures;
   private next: Edit | null = null;
   private last: { edit: Edit; result: EditResult } | null = null;
   private running: Promise<void> | null = null;
+  private slow = false;
+  constructor(private preview = false) {}
 
   update(e: Edit) {
     toast.value = null;
     this.next = e;
-    this.running ??= this.work().finally(() => { this.running = null; });
+    if (!this.slow) this.running ??= this.work().finally(() => { this.running = null; });
   }
-  async end() {
+  /** Makes the last edit, if that is still to come, and tells how it went. */
+  async end(): Promise<EditResult | undefined> {
     await this.running;
+    await this.work();
     if (this.last) finish(this.last.edit, this.last.result);
+    return this.last?.result;
+  }
+  /** Takes back everything that was done so far. */
+  async cancel() {
+    this.next = null;
+    await this.running;
+    if (this.last?.result.ok) await run({ kind: 'undo' });
   }
   private async work() {
     while (this.next) {
-      const e = this.next;
+      const e = this.next, start = performance.now();
       this.next = null;
       const result = await run(e, this.id);
-      if (result.ok || !this.last) this.last = { edit: e, result };
+      // Only the first edit replaces keys. The next ones find none left.
+      const { hiddenSamples, hiddenIn } = this.last?.result ?? {};
+      if (result.ok || !this.last) this.last = { edit: e, result: { hiddenSamples, hiddenIn, ...result } };
+      this.slow = this.preview && performance.now() - start > QUICK;
+      if (this.slow) return;
     }
   }
 }
