@@ -1,9 +1,9 @@
 // Changes to the scene. They live in memory; saving.ts puts them into files.
 import { computed } from '@preact/signals';
-import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, revision, say, selected, selectRow, targetFollows, time, toast } from './app';
+import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, progress, revision, say, selected, selectRow, targetFollows, time, toast } from './app';
 import { usd } from './core/client';
 import type { Edit, EditResult, LayerNode } from './core/types';
-import { log } from './log';
+import { drawer, log, toggleDrawer } from './log';
 
 /** The layer that edits go to, whichever layer is being looked at. */
 export const editedLayer = computed(() => layers.value?.target ?? null);
@@ -176,16 +176,44 @@ export const undo = () => { if (layers.value?.undo) void edit({ kind: 'undo' });
 export const redo = () => { if (layers.value?.redo) void edit({ kind: 'redo' }); };
 export const jump = (step: number) => void edit({ kind: 'jump', step });
 
-/** Runs what was typed into the console, and prints what comes of it. */
-export async function runScript(code: string) {
+/**
+ * Runs Python on the scene, and prints what comes of it.
+ * @param file where the code is from, if it was not typed.
+ */
+export async function runScript(code: string, file = '') {
   toast.value = null;
-  log('info', code, { from: 'You' });
+  log('info', file ? `Run ${file}` : code, { from: 'You' });
+  try {
+    await loadPython();
+  } catch (e) {
+    log('error', (e as Error).message, { from: 'Python' });
+    return;
+  }
   await change(async () => {
-    const { stage, error, output, selected: prim, renamed } = await usd.script(code, { selected: selected.value, time: time.value });
-    for (const text of output) log('info', text, { from: 'Script' });
-    if (error) log('error', error, { from: 'Script' });
-    for (const [from, to] of renamed) noteRenamed(from, to);
-    if (!stage && prim) void selectRow(prim);
-    return stage && { ...stage, goTo: prim ? { prim } : undefined };
+    const { stage, failed, output, selected: prims } = await usd.runPython(code, file, { selected: selected.value, time: time.value });
+    for (const [level, text] of output) log(level, text, { from: 'Python' });
+    if (failed && stage) log('info', 'What it did up to there is kept. Ctrl+Z takes it back.');
+    if (!stage && prims) void selectRow(prims[0] ?? null);
+    return stage && { ...stage, goTo: prims?.length ? { prim: prims[0] } : undefined };
   });
+}
+
+let python: Promise<void> | null = null;
+/** Gets Python, unless it is there already. Not before it is needed, as it is large. */
+export const loadPython = () => python ??= (async () => {
+  progress.value = 'Loading Python';
+  try {
+    await usd.loadPython();
+  } catch (e) {
+    python = null;
+    throw e;
+  } finally {
+    progress.value = '';
+  }
+})();
+
+/** Runs a file from the user's disk. */
+export async function runFile(file: File) {
+  if (drawer.value !== 'console') toggleDrawer('console');
+  await runScript(await file.text(), file.name);
 }

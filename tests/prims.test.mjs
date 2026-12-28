@@ -312,7 +312,7 @@ test('binds materials', () => {
   assert.match(bind('/World/Ball', '/World').error, /not a material/);
 });
 
-test('lists the steps, jumps between them, and groups them', () => {
+test('lists the steps, and jumps between them', () => {
   const steps = () => JSON.parse(usd.layers()).steps;
   const before = all();
   const states = [before];
@@ -331,16 +331,5 @@ test('lists the steps, jumps between them, and groups them', () => {
   }
   assert.match(JSON.parse(usd.jumpTo(999)).error, /gone/);
   usd.jumpTo(0);
-  usd.beginGroup('A script');
-  add('', '/World', 'A', 'Cube', '');
-  rename('', '/World/A', 'B');
-  usd.endGroup(true);
-  usd.beginGroup('One that fails');
-  add('', '/World', 'C', 'Cube', '');
-  rename('', '/World/C', 'D');
-  usd.endGroup(false);
-  assert.deepEqual(steps().map((s) => [s.label, !!s.undone]), [['A script', false]]);
-  assert.ok(kids('/World').includes('B') && !kids('/World').includes('D'));
-  usd.undo();
   assert.deepEqual(all(), before);
 });

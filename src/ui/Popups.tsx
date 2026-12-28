@@ -69,11 +69,12 @@ export function MenuButton({ label, children }: { label: string; children: Compo
   </>;
 }
 
-export function Dialog({ title, close, children }: {
-  title: string; close: () => void; children: ComponentChildren;
+/** @param wide leaves room for long texts. */
+export function Dialog({ title, close, wide, children }: {
+  title: string; close: () => void; wide?: boolean; children: ComponentChildren;
 }) {
   return (
-    <dialog class="dialog" aria-label={title} ref={(d) => { if (d && !d.open) d.showModal(); }}
+    <dialog class={`dialog ${wide ? 'wide' : ''}`} aria-label={title} ref={(d) => { if (d && !d.open) d.showModal(); }}
       onClose={close} onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
       <div class="dialog-body">
         <h2>{title}</h2>

@@ -12,7 +12,7 @@ import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo
 import { edit, editedLayer, placeOf, type Place } from '../edits';
 import { addTarget, dragged, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
-import { MenuButton } from './Popups';
+import { Dialog, MenuButton } from './Popups';
 import { Shown, ValueEditor } from './ValueEditor';
 
 /** Keeps the last result of an async query while its inputs change. */
@@ -73,11 +73,10 @@ function Targets({ name, targets, on, isRelationship }: {
         e.stopPropagation();
         void addTarget(about, dragged.value).then((r) => { if (r.error) say(r.error, undefined, 'warning'); });
       }}>
-      {targets.map((t) => <div key={t}><PathLinks paths={[t]} />
-        <button class="icon-button" title={`Take ${t} out`} aria-label={`Take ${t} out`} onClick={() =>
-          void edit({ kind: 'targets', ...on, name, targets: targets.filter((x) => x !== t) })}><Icon name="close" /></button></div>)}
-      <button class="link" title={isRelationship ? 'Choose a prim. You can also drag one here from the hierarchy.' : undefined}
-        onClick={() => { targeting.value = about; }}>{targets.length ? 'Change…' : 'Choose…'}</button>
+      {targets.length ? <PathLinks paths={targets} /> : <span class="value none">no targets</span>}
+      <button class="icon-button" aria-label={`Change ${name}`}
+        title={isRelationship ? 'Change the targets. You can also drag a prim here from the hierarchy.' : 'Change what this is connected to'}
+        onClick={() => { targeting.value = about; }}><Icon name="pencil" /></button>
     </div>
   );
 }
@@ -125,7 +124,7 @@ function ListView({ list, layer: id, composed }: { list: ListEdit; layer?: strin
   return (
     <ul class="list-edit">
       {list.map(({ op, items }) => <li key={op}>
-        {!composed && <small title={op === 'explicit' ? 'Replaces the whole list, whatever weaker layers say' : undefined}>{op}</small>}
+        {!composed && <small title={op === 'explicit' ? 'Replaces the whole list, whatever weaker layers say' : undefined}>{op} </small>}
         {items.length ? <ul>{items.map((i, n) => <li key={n}><Item item={i} layer={id} /></li>)}</ul> : <span class="value none">empty</span>}
       </li>)}
     </ul>
@@ -162,11 +161,22 @@ const PRIM_META: Record<string, string> = { active: 'false', kind: 'component', 
 const META_OPTIONS: Record<string, string[]> = { upAxis: ['Y', 'Z'],
   kind: ['assembly', 'group', 'component', 'subcomponent'] };
 
-function MetaTree({ value }: { value: MetaValue }) {
-  if (typeof value === 'string') return <Shown value={value} />;
+/** On one line, with the rest a click away. */
+function MetaTree({ value, label }: { value: MetaValue; label: string }) {
+  const text = (v: MetaValue): string => typeof v === 'string' ? v
+    : Object.entries(v).map(([k, x]) => `${k}: ${typeof x === 'string' ? x : `{ ${text(x)} }`}`).join(', ');
+  const open = useSignal(false);
+  if (typeof value === 'string') return <Shown value={value} label={label} />;
+  return <>
+    <button class="value one-line" title="Click to see all of it" onClick={() => { open.value = true; }}>{text(value)}</button>
+    {open.value && <Dialog wide title={label} close={() => { open.value = false; }}><Dictionary value={value} /></Dialog>}
+  </>;
+}
+function Dictionary({ value }: { value: Exclude<MetaValue, string> }) {
   return (
     <dl class="dict">
-      {Object.entries(value).map(([k, v]) => <div key={k}><dt>{k}</dt><dd><MetaTree value={v} /></dd></div>)}
+      {Object.entries(value).map(([k, v]) => <div key={k}><dt>{k}</dt>
+        <dd>{typeof v === 'string' ? <span class="value">{v}</span> : <Dictionary value={v} />}</dd></div>)}
     </dl>
   );
 }
@@ -179,7 +189,7 @@ function Metadata({ items, on, layer: id }: { items: Meta[]; on?: Place | null; 
         : on && m.type && typeof m.value === 'string'
         ? <ValueEditor value={m.value} type={m.type} options={META_OPTIONS[m.key]} label={m.key} commit={edit}
             edit={(text) => ({ kind: 'metadata', ...on, key: m.key, text })} />
-        : <MetaTree value={m.value ?? ''} />}
+        : <MetaTree value={m.value ?? ''} label={m.key} />}
     </Line>
   ))}</div>;
 }

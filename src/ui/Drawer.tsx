@@ -5,7 +5,7 @@ import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { fileName, layerColors, layerNames, layers, phase } from '../app';
 import { jump } from '../edits';
-import { drawer, toggleDrawer, unseen } from '../log';
+import { drawer, entries, toggleDrawer, unseen } from '../log';
 import { Console } from './Console';
 
 function Toggle({ which, title, children }: { which: 'console' | 'history'; title: string; children: ComponentChildren }) {
@@ -40,6 +40,7 @@ export function Drawer() {
   const height = useSignal(200);
   const n = unseen.value.length;
   const bad = unseen.value.some((e) => e.level === 'error');
+  const last = entries.value.at(-1);
   const steps = layers.value?.steps.filter((s) => !s.undone).length ?? 0;
   const resize = (e: PointerEvent) => {
     const el = e.currentTarget as HTMLElement;
@@ -56,10 +57,12 @@ export function Drawer() {
         {drawer.value === 'console' ? <Console /> : <History />}
       </section>}
       <nav>
-        <Toggle which="console" title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and commands to run ( ` )'}>
-          Console{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</Toggle>
         <Toggle which="history" title="Everything you changed, to go back and forth">
           History{steps > 0 && <small>{steps}</small>}</Toggle>
+        <Toggle which="console" title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and Python to work on the scene with ( ` )'}>
+          Console{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</Toggle>
+        {last && drawer.value !== 'console' && <button class={`last cut ${last.level}`} title={last.text}
+          onClick={() => toggleDrawer('console')}>{last.text}</button>}
       </nav>
     </footer>
   );

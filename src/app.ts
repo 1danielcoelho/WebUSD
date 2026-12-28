@@ -42,6 +42,13 @@ export const search = signal('');
 /** How many changes are under way. */
 export const working = signal(0);
 
+/** Whether materials are being prepared. */
+export const dressing = signal(false);
+/** Set while geometry comes in. */
+export const arriving = signal<{ done: number; total: number } | null>(null);
+/** Set while the rest of a large scene is still being loaded: how many payloads that are. */
+export const loading = signal<{ done: number; left: number } | null>(null);
+
 export const time = signal(NaN);
 export const playing = signal(false);
 
@@ -65,11 +72,15 @@ export function createViewport(host: HTMLElement) {
     onDrop: (cancelled) => void gizmo.drop(cancelled),
     onMaterials: ({ missing, unsupported }) => {
       for (const file of missing) logOnce('warning', `Texture not found: ${shortPath(file)}`, { from: '3D view' });
-      for (const prim of unsupported)
+      const all = [...unsupported];
+      for (const prim of all.slice(0, 10))
         logOnce('warning', 'Drawn in grey, because it has no UsdPreviewSurface', { from: '3D view', prim });
+      if (all.length > 10) logOnce('warning', 'More materials have no UsdPreviewSurface, and are drawn in grey as well', { from: '3D view' });
     },
+    onDressing: (waiting) => { dressing.value = waiting; },
+    onLimit: (what, prim) => logOnce('warning', what, { from: '3D view', prim }),
     onProgress: (done, total) => {
-      progress.value = done < total ? `Loading geometry, ${done} of ${total}` : '';
+      arriving.value = done < total ? { done, total } : null;
     },
   });
   gizmo.start();
@@ -147,7 +158,9 @@ export function inTurn(action: () => Promise<void>): Promise<void> {
 
 /** Runs one of the intake functions and opens what comes out of it. */
 export const open = (from: () => Promise<Target | Choice | null>) => run(async () => {
-  const result = await from();
+  const slow = setTimeout(() => { progress.value = 'Looking for scenes'; }, 300);
+  const result = await from().finally(() => clearTimeout(slow));
+  if (progress.value === 'Looking for scenes') progress.value = '';
   if (!result) return;
   if ('scenes' in result) {
     if (result.scenes.length) choice.value = result;
@@ -213,8 +226,6 @@ export const giveFolder = () => run(async () => {
   else if (result) await replaceScene(result);
 });
 
-/** Geometry of a scene that was just opened, still coming in. */
-let arriving: Promise<void> = Promise.resolve();
 /** Unfolded rows of each layer's hierarchy; the composed one is under null. */
 const unfolded = new Map<string | null, Set<string>>();
 
@@ -229,6 +240,7 @@ async function load(next: Target) {
     missing.value = [];
     layer.value = nextLayer.value = selected.value = selectedSpec.value = camera.value = null;
     hierarchy.value = null;
+    loading.value = null;
     search.value = '';
     target.value = next;
   });
@@ -265,14 +277,85 @@ async function load(next: Target) {
   const scene = await usd.scene(at);
   await usd.changes(); // only those from here on matter
   reportStage(result, scene);
-  // The panels already work while this goes on.
-  arriving = run(async () => {
-    await viewport.load(scene, info, at);
-    if (target.value !== next) return;
-    progress.value = '';
+  // The panels already work while the geometry comes in.
+  progress.value = '';
+  viewport.load(scene, info, at);
+  readViewport();
+  void loadRest(result.left);
+}
+
+// ---------------------------------------------------------------- large scenes
+
+/** More memory than this, in bytes, is too close to the 4 GB that a page can have. */
+const MEMORY = 3.0e9;
+/** The same for the shapes, which the page has in memory of its own. */
+const GEOMETRY = 2.5e9;
+/** What graphics cards can still draw a few times a second. */
+const TRIANGLES = 300e6;
+
+/** Loads the payloads that are left, bit by bit, while everything else goes on. */
+async function loadRest(left = 0) {
+  if (!left || loading.value) return;
+  const at = target.value;
+  const isOn = () => loading.value && target.value === at;
+  loading.value = { done: 0, left };
+  await showBoxes();
+  let looked = performance.now();
+  while (isOn()) {
+    // In turn with what the user does. That does not count as work, as nothing has to wait.
+    await (line = line.then(() => run(async () => {
+      if (!isOn()) return;
+      const { loaded, memory, scene, ...result } = await usd.loadMore(200);
+      viewport.add(scene, stage.value!);
+      missing.value = result.missing;
+      reportStage(result, scene);
+      const { done } = loading.value!;
+      loading.value = result.left ? { done: done + loaded.length, left: result.left } : null;
+      if (result.left && (memory > MEMORY || viewport.bytes > GEOMETRY || viewport.triangles > TRIANGLES)) await stopLoading(true);
+      if (loading.value && performance.now() - looked < 2000) return;
+      await showLoaded();
+      looked = performance.now();
+    })));
+    // Geometry that is on its way takes memory, too, so do not get too far ahead of it.
+    await viewport.settled();
+  }
+}
+
+/** Lists what was loaded or unloaded since the last time. */
+async function showLoaded() {
+  const [all, rows] = await Promise.all([usd.layers(), readRows(layer.value, layer.value ? selectedSpec.value : selected.value), showBoxes()]);
+  batch(() => {
+    layers.value = all;
+    hierarchy.value = rows;
     readViewport();
+    // Rereading it all the time would get in the way of what the user does there.
+    if (!loading.value) revision.value++;
   });
 }
+const showBoxes = async () => viewport.setBoxes(await usd.unloadedBoxes(time.value, 20_000));
+
+/** Leaves the rest of the scene out. */
+async function stopLoading(full = false) {
+  const n = await usd.stopLoading();
+  loading.value = null;
+  if (!n) return;
+  const rest = `${n.toLocaleString()} ${n === 1 ? 'payload is' : 'payloads are'} not loaded.`;
+  if (full) complain(`This scene is too large for a web page, so ${rest} Unload what you do not need from the menu of a prim in the hierarchy, and load something else instead.`);
+  else say(`${rest} Load them from the menu of a prim in the hierarchy.`);
+}
+/** The user has seen enough. */
+export const stop = () => inTurn(async () => {
+  if (!loading.value) return;
+  await stopLoading();
+  await showLoaded();
+});
+
+/** Loads or unloads the payloads of a prim, and of everything below it. */
+export const setLoaded = (prim: string, on: boolean) => change(async () => {
+  const result = await usd.setLoaded(prim, on);
+  if (!result) toast.value = { text: on ? 'Everything there is loaded already.' : 'There is nothing to unload.' };
+  return result ?? undefined;
+});
 
 function readViewport() {
   batch(() => {
@@ -320,7 +403,7 @@ let changing = false;
  */
 export const change = (action: () => Promise<Outcome | undefined>, reread = false) => inTurn(async () => {
   playing.value = false;
-  await arriving;
+  await viewport.hold();
   changing = true;
   const slow = setTimeout(() => { progress.value = 'Updating'; }, 300);
   const at = time.value;
@@ -336,7 +419,7 @@ export const change = (action: () => Promise<Outcome | undefined>, reread = fals
       : go.prim ? await specOf(go.prim, id) : go.spec ?? null;
     const prim = !go ? still : go.prim ?? ((id && spec && (await usd.primFromSpec(id, spec))) || null);
     const [rows, touched, showScene] = await Promise.all([readRows(id, id ? spec : prim),
-      readTouched(id), viewport.prepare(scene, info, at, changes, reread)]);
+      readTouched(id), viewport.prepare(scene, info, changes, reread)]);
     batch(() => {
       stage.value = info;
       layers.value = all;
@@ -354,10 +437,13 @@ export const change = (action: () => Promise<Outcome | undefined>, reread = fals
       readViewport();
     });
     reportStage(result, scene);
+    if (viewport.hasBoxes || result.left) await showBoxes();
+    void loadRest(result.left);
   } finally {
     clearTimeout(slow);
     progress.value = '';
     changing = false;
+    viewport.release();
   }
   if (!Object.is(time.value, at)) void setTime(time.value);
 });

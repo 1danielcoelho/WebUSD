@@ -27,7 +27,7 @@ export function fill(out: THREE.BufferGeometry, g: Geometry) {
   set('normal', g.normal, 3);
   set('color', g.color, 3);
   UV_SLOTS.forEach((slot, i) => set(slot, g.uvs?.[i], 2));
-  if (g.index && out.index?.array.length === g.index.length) {
+  if (g.index && out.index?.array.length === g.index.length && out.index.array.constructor === g.index.constructor) {
     out.index.array.set(g.index);
     out.index.needsUpdate = true;
   } else {

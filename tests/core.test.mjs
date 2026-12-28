@@ -1,7 +1,7 @@
 // Checks of the WebAssembly core in Node, without a browser: node --test tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { load, open } from './load.mjs';
+import { early, load, open } from './load.mjs';
 
 let usd;
 let rounds;
@@ -55,7 +55,7 @@ test('extracts meshes, instances, lights and cameras', () => {
   assert.equal(g.index.length, 36);
   assert.equal(g.position.length, 72);
   assert.deepEqual(g.uvNames, ['st']);
-  const { instances } = usd.evaluate(1);
+  const instances = usd.instances(items.map((i) => i.id));
   assert.equal(instances[0].matrices.length, 24 * 16);
 });
 
@@ -186,4 +186,8 @@ test('notes files that are not there', () => {
   assert.ok(misses.includes('/F:/lib/b.usd'));
   const sub = JSON.parse(usd.layers()).stack[1].children[0];
   assert.ok(sub.missing);
+});
+
+test('does all of that without the part that has Python', () => {
+  assert.deepEqual(early, []);
 });

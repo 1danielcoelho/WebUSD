@@ -258,15 +258,36 @@ MeshBuffers meshBuffers(const UsdPrim& prim, const SkinBinding* skin, UsdTimeCod
     std::vector<bool> hole(counts.size(), false);
     for (int h : holes) if (h >= 0 && h < (int)hole.size()) hole[h] = true;
 
-    // A vertex is a point or, once anything differs per face, a face corner.
+    // A vertex is a point, or several where anything differs between its faces.
     struct Vertex { uint32_t point, corner, face; };
     std::vector<Vertex> vertices;
     if (!split) {
         vertices.resize(points.size());
         for (uint32_t i = 0; i < points.size(); ++i) vertices[i] = {i, i, 0};
     } else {
-        vertices.reserve(indices.size());
+        vertices.reserve(points.size());
     }
+    constexpr uint32_t kNone = ~0u;
+    // The vertices of each point, as linked lists.
+    std::vector<uint32_t> firstOf(split ? points.size() : 0, kNone), nextOf;
+    auto same = [&](const Vertex& a, const Vertex& b) {
+        if (faceted && a.face != b.face) return false;
+        if (authored && normals.at(a.point, a.corner, a.face) != normals.at(b.point, b.corner, b.face)) return false;
+        if (hasColor && color.at(a.point, a.corner, a.face) != color.at(b.point, b.corner, b.face)) return false;
+        for (const auto& [name, uv] : uvs)
+            if (uv.at(a.point, a.corner, a.face) != uv.at(b.point, b.corner, b.face)) return false;
+        return true;
+    };
+    auto vertexOf = [&](const Vertex& v) {
+        if (!split) return v.point;
+        // Not looking forever where a lot of faces meet.
+        int tries = 64;
+        for (uint32_t at = firstOf[v.point]; at != kNone && tries--; at = nextOf[at])
+            if (same(vertices[at], v)) return at;
+        nextOf.push_back(firstOf[v.point]);
+        vertices.push_back(v);
+        return firstOf[v.point] = (uint32_t)vertices.size() - 1;
+    };
 
     std::vector<std::vector<uint32_t>> bySlot(slots);
     std::vector<GfVec3f> smooth(authored || faceted ? 0 : points.size(), GfVec3f(0));
@@ -285,10 +306,6 @@ MeshBuffers meshBuffers(const UsdPrim& prim, const SkinBinding* skin, UsdTimeCod
             if (p < 0 || p >= (int)points.size()) { valid = false; break; }
             poly.push_back(points[p]);
         }
-        if (split) {
-            for (size_t c = first; c < corner; ++c)
-                vertices.push_back({valid ? (uint32_t)indices[c] : 0u, (uint32_t)c, (uint32_t)f});
-        }
         if (!valid || hole[f]) continue;
         tris.clear();
         triangulate(poly, tris);
@@ -298,7 +315,7 @@ MeshBuffers meshBuffers(const UsdPrim& prim, const SkinBinding* skin, UsdTimeCod
             const GfVec3f area = GfCross(poly[b] - poly[a], poly[c] - poly[a]);
             for (int k : {a, b, c}) {
                 const uint32_t point = (uint32_t)indices[first + k];
-                bySlot[slot[f]].push_back(split ? (uint32_t)(first + k) : point);
+                bySlot[slot[f]].push_back(vertexOf({point, (uint32_t)(first + k), (uint32_t)f}));
                 if (!smooth.empty()) smooth[point] += area;
             }
             if (faceted) faceNormal[f] += area;
@@ -310,11 +327,14 @@ MeshBuffers meshBuffers(const UsdPrim& prim, const SkinBinding* skin, UsdTimeCod
         out.groups.insert(out.groups.end(),
                           {(uint32_t)out.index.size(), (uint32_t)bySlot[s].size(), s});
         out.index.insert(out.index.end(), bySlot[s].begin(), bySlot[s].end());
+        bySlot[s] = {};
     }
 
     out.position.reserve(vertices.size() * 3);
     out.normal.reserve(vertices.size() * 3);
+    if (hasColor) out.color.reserve(vertices.size() * 3);
     for (const auto& [name, uv] : uvs) out.uvs.push_back({name, {}});
+    for (auto& [name, uv] : out.uvs) uv.reserve(vertices.size() * 2);
     for (const Vertex& v : vertices) {
         push(out.position, v.point < points.size() ? points[v.point] : GfVec3f(0));
         GfVec3f n;

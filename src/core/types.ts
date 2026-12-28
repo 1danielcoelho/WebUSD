@@ -118,6 +118,27 @@ export interface SaveInfo {
   modified?: number;
 }
 
+/** What came of running a script. */
+export interface ScriptResult {
+  /** What it printed, in that order. */
+  output: [level: 'info' | 'warning' | 'error', text: string][];
+  /** Whether it ended with an exception. */
+  failed: boolean;
+  /** Set if it selected something. */
+  selected: string[] | null;
+}
+
+/** What came of loading payloads for a while. */
+export interface Loaded {
+  loaded: string[];
+  /** How many are still to be loaded, as far as that is known. */
+  left: number;
+  /** Bytes that the core uses. */
+  memory: number;
+}
+/** The size of a prim whose payload is not loaded: min and max, in the space of `matrix`. */
+export interface UnloadedBox { path: string; matrix: number[]; box: number[] }
+
 export interface StageInfo {
   root: string;
   upAxis: 'Y' | 'Z';
@@ -142,6 +163,8 @@ export interface PrimRow {
   tags: ('ref' | 'pay' | 'inst')[];
   kids: boolean;
   inactive?: boolean;
+  /** It has a payload that is not loaded. */
+  unloaded?: boolean;
   variant?: boolean;
 }
 /** Prims, each with the rows directly below it. */
@@ -310,7 +333,9 @@ export interface Geometry {
   position?: Float32Array;
   normal?: Float32Array;
   color?: Float32Array;
-  index?: Uint32Array;
+  index?: Uint16Array | Uint32Array;
+  /** There was not enough memory for it. */
+  failed?: boolean;
   /** Triples: first index, index count, slot in `materials`. */
   groups?: Uint32Array;
   pointSize?: number;
@@ -319,12 +344,20 @@ export interface Geometry {
   shape?: string;
 }
 
+/** Where the copies of an item are that a point instancer draws. */
+export interface Copies {
+  id: number;
+  matrices: Float32Array;
+  /** Only one of this many is in there, if there are too many. */
+  every: number;
+}
+
 export interface Frame {
   moved: Int32Array;
   visible: Uint8Array;
   matrices: Float32Array;
   geometries: Geometry[];
-  instances: { id: number; matrices: Float32Array }[];
+  instances: Copies[];
   dynamic: { id: number; light?: LightInfo; camera?: CameraInfo }[];
 }
 
@@ -360,4 +393,6 @@ export interface OpenResult {
   /** USD files that the scene names but that could not be found. */
   missing: string[];
   diagnostics: Diagnostic[];
+  /** How many payloads are still to be loaded. See loadMore() in worker.ts. */
+  left?: number;
 }

@@ -2,7 +2,9 @@
 #include "edit.h"
 #include "history.h"
 #include "inspect.h"
+#include "loading.h"
 #include "prims.h"
+#include "python.h"
 #include "scene.h"
 #include "transform.h"
 
@@ -65,6 +67,11 @@ std::vector<SdfLayerRefPtr> gKept;
 SdfLayerRefPtr gSession;
 std::vector<std::string> gMuted;
 
+void keepLayers() {
+    gKept.clear();
+    for (const auto& l : gStage->GetUsedLayers()) gKept.push_back(l);
+}
+
 void init() {
     ArSetPreferredResolver("WebResolver");
     WorkSetConcurrencyLimit(1);
@@ -93,6 +100,8 @@ void releaseLayers() {
 void closeStage() {
     releaseLayers();
     forgetEdits();
+    resetLoading();
+    forgetPython();
     gSession.Reset();
     gMuted.clear();
 }
@@ -100,13 +109,15 @@ void closeStage() {
 /// Whether USD can read a file. Leaves its complaints in the log.
 bool canRead(const std::string& path) { return bool(SdfLayer::OpenAsAnonymous(path)); }
 
-/// Opens a stage as far as the files present allow. Returns the paths USD
-/// looked for in vain; the page adds those files and calls this again. The
-/// session layer and the muted layers carry over from one round to the next.
+/// Opens a stage without its payloads, and plans to load those. Returns the
+/// paths USD looked for in vain; the page adds those files and calls this again.
+/// The session layer, the muted layers and what is loaded carry over from one
+/// round to the next.
 std::string openStage(const std::string& path) {
     clearScene();
     takeMisses();
     gDiagnostics.log.clear();
+    if (gStage) keepLayers();
     const SdfLayerRefPtr root = SdfLayer::FindOrOpen(path);
     UsdStageRefPtr stage;
     if (gStage) {
@@ -114,19 +125,19 @@ std::string openStage(const std::string& path) {
         gMuted = gStage->GetMutedLayers();
     }
     if (root && gSession) {
-        stage = UsdStage::Open(root, gSession, UsdStage::LoadAll);
+        stage = UsdStage::Open(root, gSession, UsdStage::LoadNone);
         stage->MuteAndUnmuteLayers(gMuted, {});
     } else if (root) {
-        stage = UsdStage::Open(root, UsdStage::LoadAll);
+        stage = UsdStage::Open(root, UsdStage::LoadNone);
     }
     if (stage) {
         gStage = stage;
-        gKept.clear();
-        for (const auto& l : stage->GetUsedLayers()) gKept.push_back(l);
+        keepLayers();
     } else {
         gStage.Reset();
     }
     checkTarget();
+    if (gStage) wantPayloads(SdfPath::AbsoluteRootPath());
     gChanges.reset();
     gChanges.resynced.insert(SdfPath::AbsoluteRootPath());
     Json j;
@@ -147,6 +158,35 @@ std::string takeChanges() {
     j.endArr().endObj();
     gChanges.reset();
     return j.out;
+}
+
+/// Plans to load the payloads that a change to the stage brought in. Returns their number.
+int wantChanged() {
+    size_t n = 0;
+    SdfPath last;
+    for (const SdfPath& p : gChanges.resynced) {
+        if (!last.IsEmpty() && p.HasPrefix(last)) continue;
+        last = p;
+        n += wantPayloads(p, true);
+    }
+    return (int)n;
+}
+
+val instancesOf(const val& items) { return instances(emscripten::vecFromJSArray<int>(items)); }
+
+void retry(const val& prims) { retryPayloads(emscripten::vecFromJSArray<std::string>(prims)); }
+
+std::string extend(const val& prims) { return extendScene(emscripten::vecFromJSArray<std::string>(prims)); }
+
+/// @returns {"edited": whether it changed anything, "result": what runPython returns}
+std::string python(const std::string& code, const std::string& file, const val& prims, double time) {
+    gChanges.reset();
+    bool edited = false;
+    gInScript = true;
+    const std::string result = runPython(code, file, emscripten::vecFromJSArray<std::string>(prims), time, &edited);
+    gInScript = false;
+    edited |= !gChanges.resynced.empty() || !gChanges.changed.empty();
+    return std::string("{\"edited\":") + (edited ? "true" : "false") + ",\"result\":" + result + "}";
 }
 
 /// Bytes of any asset USD can open, including files inside a .usdz.
@@ -188,11 +228,31 @@ val misses() {
 
 }  // namespace
 
+/// Binds a function that may bring in files. As name + "Async", it returns a
+/// promise and can wait for them, where the browser supports that.
+template <class F> void opening(const char* name, F f) {
+    emscripten::function(name, f);
+    emscripten::function((std::string(name) + "Async").c_str(), f, emscripten::async());
+}
+
 EMSCRIPTEN_BINDINGS(webusd) {
     using emscripten::function;
+    function("mayWait", +[](bool may) { gMayWait = may; });
+    function("wantChanged", &wantChanged);
+    function("retryPayloads", &retry);
+    function("stopLoading", +[] { return (int)stopLoading(); });
+    function("unloadPrim", +[](const std::string& p) { return (int)unloadPrim(p); });
+    function("loadPrim", +[](const std::string& p) { return (int)loadPrim(p); });
+    function("unloadedBoxes", &unloadedBoxes);
+    function("extendScene", &extend);
+    function("instances", &instancesOf);
+    opening("loadMore", &loadMore);
+    function("startPython", &startPython);
+    opening("runPython", &python);
+    function("completePython", &completePython);
     function("init", &init);
     function("version", &version);
-    function("openStage", &openStage);
+    opening("openStage", &openStage);
     function("closeStage", &closeStage);
     function("releaseLayers", &releaseLayers);
     function("canRead", &canRead);
@@ -204,27 +264,25 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setTarget", &setTarget);
     function("setValue", &setValue);
     function("removeValue", &removeValue);
-    function("setMetadata", &setMetadata);
-    function("removeMetadata", &removeMetadata);
-    function("setVariant", &setVariant);
-    function("addPrim", &addPrim);
-    function("renamePrim", &renamePrim);
-    function("reparentPrim", &reparentPrim);
-    function("deletePrim", &deletePrim);
+    opening("setMetadata", &setMetadata);
+    opening("removeMetadata", &removeMetadata);
+    opening("setVariant", &setVariant);
+    opening("addPrim", &addPrim);
+    opening("renamePrim", &renamePrim);
+    opening("reparentPrim", &reparentPrim);
+    opening("deletePrim", &deletePrim);
     function("setTargets", &targets);
     function("bindMaterial", &bindMaterial);
     function("materials", &materials);
     function("attributeType", &attributeType);
-    function("jumpTo", &jumpTo);
-    function("beginGroup", &beginGroup);
-    function("endGroup", &endGroup);
-    function("removePrim", &removePrim);
-    function("addReference", &addReference);
-    function("removeReference", &removeReference);
+    opening("jumpTo", &jumpTo);
+    opening("removePrim", &removePrim);
+    opening("addReference", &addReference);
+    opening("removeReference", &removeReference);
     function("gizmoInfo", &gizmoInfo);
     function("transformPrim", &transform);
-    function("undo", &undo);
-    function("redo", &redo);
+    opening("undo", &undo);
+    opening("redo", &redo);
     function("valueText", &valueText);
     function("timeSamples", &timeSamples);
     function("exportLayer", &exportLayer);
@@ -232,7 +290,7 @@ EMSCRIPTEN_BINDINGS(webusd) {
 
     function("stageInfo", &stageInfo);
     function("layers", &layers);
-    function("setLayerMuted", &setLayerMuted);
+    opening("setLayerMuted", &setLayerMuted);
     function("layerText", &layerText);
     function("primChildren", &primChildren);
     function("findRows", &findRows);

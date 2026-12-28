@@ -5,7 +5,7 @@ import { layer, layerNames, target } from '../app';
 import { usd } from '../core/client';
 import { ancestors } from '../core/paths';
 import type { ReferenceKind } from '../core/types';
-import { editedLayer } from '../edits';
+import { edit, editedLayer } from '../edits';
 import { usdFiles } from '../files/intake';
 import { add, adding, addReference, addTarget, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
@@ -149,6 +149,13 @@ function AddTarget() {
     <Dialog title={`Choose where ${about.name} leads`} close={close}>
       <form onSubmit={(e) => { e.preventDefault(); void accept(text.value.trim()); }}>
         {error.value && <p class="error" role="alert">{error.value}</p>}
+        {about.targets.length > 0 && <ul class="now">{about.targets.map((t) => <li key={t}><span class="value">{t}</span>
+          <button type="button" class="icon-button" title={`Take ${t} out`} aria-label={`Take ${t} out`} onClick={async () => {
+            const left = about.targets.filter((x) => x !== t);
+            const r = await edit({ kind: 'targets', ...about.on, name: about.name, targets: left });
+            if (r.ok) targeting.value = { ...about, targets: left };
+            else error.value = r.error ?? 'USD did not accept this.';
+          }}><Icon name="close" /></button></li>)}</ul>}
         <input class="field" type="search" aria-label="Prim" autofocus value={text.value} spellcheck={false}
           placeholder={about.isRelationship ? 'Find a prim, or type its path' : 'Type a path, such as /World/Looks/Red/Color.outputs:rgb'}
           onInput={(e) => { text.value = e.currentTarget.value; error.value = ''; }} />

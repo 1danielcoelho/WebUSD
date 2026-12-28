@@ -1,8 +1,9 @@
 // Shows a value and lets the user change it, in the way that fits its type.
 import { useSignal } from '@preact/signals';
-import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { toast } from '../app';
 import { Gesture } from '../edits';
+import { Dialog } from './Popups';
 import type { Edit, EditResult } from '../core/types';
 
 export interface EditorProps {
@@ -60,17 +61,22 @@ export function ValueEditor(props: EditorProps) {
 }
 const wrap = (text: string, type: string) => type.endsWith('[]') ? `[${text}]` : text;
 
-/** A value that cannot be changed here. */
-export function Shown({ value, type, size }: { value: string; type?: string; size?: number }) {
+/** A value that cannot be changed here. If it is cut off, a click shows all of it. */
+export function Shown({ value, type, size, label }: { value: string; type?: string; size?: number; label?: string }) {
+  const open = useSignal(false);
   const rgb = type?.startsWith('color3') && (size ?? 1) === 1 ? numbersIn(value) : [];
-  return (
-    <span class="value">
+  return <>
+    <span class="value one-line" title={value} onClick={(e) => { open.value = isCut(e.currentTarget); }}>
       {rgb.length === 3 && <i class="swatch" style={{ background: toHex(rgb) }} />}
       {value}
       <Items size={size} />
     </span>
-  );
+    {open.value && <Dialog wide title={label ?? 'Value'} close={() => { open.value = false; }}>
+      <textarea class="field large" readOnly value={value} aria-label={label ?? 'Value'} /></Dialog>}
+  </>;
 }
+/** Whether an element has no room for all of its text. */
+const isCut = (el: Element) => el.scrollWidth > el.clientWidth || /\n/.test(el.textContent ?? '');
 const Items = ({ size }: { size?: number }) =>
   size !== undefined && size > 1 ? <small> {size.toLocaleString()} items</small> : null;
 
@@ -165,35 +171,38 @@ function ColorField({ numbers, label, write }: { numbers: number[]; label: strin
     onChange={() => { void gesture.current?.end(); gesture.current = null; }} />;
 }
 
-/** Text that turns into a field when clicked. */
+/** Text that turns into a field when clicked, or opens a large one if there is more than fits. */
 function TextField({ value, type, size, label, edit, commit, load }: EditorProps & { edit: (text: string) => Edit }) {
   const draft = useSignal<string | null>(null);
+  const large = useSignal(false);
   const error = useSignal('');
   const box = useRef<HTMLTextAreaElement>(null);
   const before = useRef('');
   const sending = useRef(false);
-  const open = async () => {
+  const open = async (cut: boolean) => {
     const text = load ? await load() : value;
     if (text === null) {
       toast.value = { text: `This has ${size?.toLocaleString()} items, which is too long to edit here.` };
       return;
     }
     error.value = '';
+    large.value = cut || text.includes('\n') || (size ?? 1) > 1;
     before.current = draft.value = text;
   };
   const editing = draft.value !== null;
-  useEffect(() => { if (editing) { box.current!.focus(); box.current!.select(); } }, [editing]);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight + 2, 240)}px`;
-  });
-  if (!editing) return (
+  useEffect(() => { 
+    if (!editing) return;
+    box.current!.focus();
+    if (!large.value) box.current!.select();
+    else box.current!.setSelectionRange(0, 0);
+  }, [editing]);
+  const shown = (
     <button class={`value field ${value ? '' : 'none'}`} aria-label={`${label}: ${value || 'not set'}`}
-      title={value ? `${value}\nClick to edit` : 'Click to edit'} onClick={() => void open()}>
-      <span>{value || 'not set'}<Items size={size} /></span></button>
+      title={value ? `${value}\nClick to edit` : 'Click to edit'}
+      onClick={(e) => void open(isCut(e.currentTarget.firstElementChild!))}>
+      <span class="one-line">{value || 'not set'}</span><Items size={size} /></button>
   );
+  const cancel = () => { draft.value = null; };
   const finish = async () => {
     // Leaving the field while a change is under way must not make it twice.
     if (draft.value === null || sending.current) return;
@@ -207,16 +216,28 @@ function TextField({ value, type, size, label, edit, commit, load }: EditorProps
     }
     draft.value = null;
   };
-  return (
-    <span class="text-field">
-      <textarea class="field" ref={box} rows={1} spellcheck={type === 'string'} aria-label={label} aria-invalid={!!error.value}
-        value={draft.value!} onInput={(e) => { draft.value = e.currentTarget.value; error.value = ''; }}
-        onBlur={() => void finish()}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void finish(); }
-          if (e.key === 'Escape') { e.stopPropagation(); draft.value = null; }
-        }} />
-      {error.value && <small class="error" role="alert">{error.value} Esc cancels.</small>}
-    </span>
+  if (!editing) return shown;
+  const field = <textarea class={`field ${large.value ? 'large' : ''}`} ref={box} rows={1} spellcheck={type === 'string'}
+    aria-label={label} aria-invalid={!!error.value}
+    value={draft.value!} onInput={(e) => { draft.value = e.currentTarget.value; error.value = ''; }}
+    onBlur={() => { if (!large.value) void finish(); }}
+    onKeyDown={(e) => {
+      // In the large one, Enter starts a new line.
+      if (e.key === 'Enter' && (large.value ? e.ctrlKey || e.metaKey : !e.shiftKey)) { e.preventDefault(); void finish(); }
+      if (e.key === 'Escape') { e.stopPropagation(); if (!large.value) cancel(); }
+    }} />;
+  if (!large.value) return (
+    <span class="text-field">{field}
+      {error.value && <small class="error" role="alert">{error.value} Esc cancels.</small>}</span>
   );
+  return <>{shown}
+    <Dialog wide title={label} close={cancel}>
+      <p class="hint">{type}<Items size={size} /></p>
+      {field}
+      {error.value && <p class="error" role="alert">{error.value}</p>}
+      <div class="buttons">
+        <button type="button" onClick={cancel}>Cancel</button>
+        <button class="primary" title="Ctrl+Enter" onClick={() => void finish()}>Apply</button>
+      </div>
+    </Dialog></>;
 }

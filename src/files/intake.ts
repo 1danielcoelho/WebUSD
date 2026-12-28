@@ -121,12 +121,16 @@ async function pickFolder(startIn?: FileSystemHandle): Promise<FileSystemDirecto
 }
 
 /** Scenes in a folder, nearest to the top first. */
-async function listScenes(folder: FileSystemDirectoryHandle): Promise<string[]> {
+/** @param patience how many ms to look for more once there are some. The ones at the top come first. */
+async function listScenes(folder: FileSystemDirectoryHandle, patience = Infinity): Promise<string[]> {
   const found: string[] = [];
+  const end = performance.now() + patience;
+  const isEnough = () => found.length > 1 && performance.now() > end;
   let level: [string, FileSystemDirectoryHandle][] = [['', folder]];
-  for (let depth = 0; depth < 6 && level.length && found.length < 500; ++depth) {
+  for (let depth = 0; depth < 6 && level.length && found.length < 500 && !isEnough(); ++depth) {
     const next: typeof level = [];
     for (const [prefix, dir] of level) {
+      if (isEnough()) break;
       for await (const [name, handle] of dir.entries()) {
         if (handle.kind === 'directory') {
           if (!name.startsWith('.') && name !== 'node_modules')
@@ -160,7 +164,7 @@ function choose(source: Source, scenes: string[], pick: (path: string) => Target
 
 export async function openFolder(folder: FileSystemDirectoryHandle): Promise<Target | Choice> {
   const source: Source = { kind: 'folder', mount: '/' + folder.name, handle: folder };
-  return choose(source, await listScenes(folder), (p) => inFolder(folder, p));
+  return choose(source, await listScenes(folder, 1500), (p) => inFolder(folder, p));
 }
 
 /** The scene the user picked from a Choice. */
@@ -182,20 +186,24 @@ function openLoose(files: [string, File][]): Target | Choice {
 
 // ---------------------------------------------------------------- dialogs and drops
 
-/** A file input, for browsers that cannot give out handles. */
-function upload(folder: boolean): Promise<Target | Choice | null> {
+/** Lets the user pick files with a file input. None if they change their mind. */
+export function pickFiles(options: { accept?: string; multiple?: boolean; webkitdirectory?: boolean }): Promise<File[]> {
   return new Promise((resolve) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.webkitdirectory = folder;
-    input.oncancel = () => resolve(null);
-    input.onchange = () => {
-      const files = [...(input.files ?? [])];
-      resolve(openLoose(files.map((f) => [f.webkitRelativePath || f.name, f])));
+    // Firefox forgets about inputs that are not in the page before the user is done.
+    const input = Object.assign(document.createElement('input'), { type: 'file', hidden: true, ...options });
+    const done = () => {
+      resolve([...(input.files ?? [])]);
+      input.remove();
     };
+    input.onchange = input.oncancel = done;
+    document.body.append(input);
     input.click();
   });
+}
+/** For browsers that cannot give out handles. */
+async function upload(folder: boolean): Promise<Target | Choice | null> {
+  const files = await pickFiles({ multiple: true, webkitdirectory: folder });
+  return files.length ? openLoose(files.map((f) => [f.webkitRelativePath || f.name, f])) : null;
 }
 
 export async function askForFile(): Promise<Target | Choice | null> {

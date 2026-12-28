@@ -26,6 +26,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
       - run: pip install cmake==4.5.2 ninja
 
       # OpenUSD takes long to compile, but only changes with these files.

@@ -181,11 +181,6 @@ int lastStepIn(const std::string& layerId) {
 
 Step gCurrent;
 
-/// Of the open group. Negative, to not collide with the gestures of the page.
-int gGroup = 0;
-int gLastGroup = 0;
-std::string gGroupLabel;
-
 /// More would only slow down the page. Older ones can still be undone.
 constexpr size_t kListed = 300;
 
@@ -203,8 +198,7 @@ void writeStep(Json& j, const Step& s, bool isUndone) {
 Transaction::Transaction(const std::string& label, int gesture) : _gesture(gesture) {
     attach();
     gCurrent = Step();
-    if (gGroup) _gesture = gGroup;
-    gCurrent.label = gGroup ? gGroupLabel : label;
+    gCurrent.label = label;
     gCurrent.gesture = _gesture;
     gStep = &gCurrent;
 }
@@ -234,19 +228,6 @@ std::vector<std::string> Transaction::layers() const {
     std::vector<std::string> out;
     for (const auto& l : gCurrent.layers) out.push_back(l->GetIdentifier());
     return out;
-}
-
-void beginGroup(const std::string& label) {
-    gGroup = --gLastGroup;
-    gGroupLabel = label;
-}
-
-void endGroup(bool keep) {
-    const int group = gGroup;
-    gGroup = 0;
-    if (keep || !group || gDone.empty() || gDone.back().gesture != group) return;
-    undoStep();
-    gUndone.pop_back();
 }
 
 bool jumpToStep(int id) {

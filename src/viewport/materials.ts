@@ -1,6 +1,8 @@
 // UsdPreviewSurface as three.js materials.
 import * as THREE from 'three';
 import { usd } from '../core/client';
+import { unpack } from './pixels';
+import type { Channel } from './pixels.worker';
 import type { MaterialInfo, SceneItem, TextureInput, Vec3 } from '../core/types';
 
 const WRAP: Record<string, THREE.Wrapping> = {
@@ -8,7 +10,28 @@ const WRAP: Record<string, THREE.Wrapping> = {
   mirror: THREE.MirroredRepeatWrapping,
 };
 
-async function decode(blob: Blob, file: string): Promise<THREE.Texture> {
+/** Bytes of all textures so far. The more there are, the smaller they get. */
+const roomFor = (used: number) => used < 0.5e9 ? 4096 : used < 1.2e9 ? 2048 : used < 2e9 ? 1024 : 512;
+
+/** Leaves out pixels until neither side is longer than that. */
+function thin(texture: THREE.DataTexture, longest: number) {
+  const { width, height, data } = texture.image;
+  const step = Math.ceil(Math.max(width, height) / longest);
+  if (step <= 1 || !data) return;
+  const n = (data as Uint8Array).length / (width * height);
+  const w = Math.floor(width / step), h = Math.floor(height / step);
+  const out = new (data.constructor as typeof Uint8Array)(w * h * n), from = data as Uint8Array;
+  for (let y = 0; y < h; ++y)
+    for (let x = 0; x < w; ++x)
+      for (let c = 0; c < n; ++c) out[(y * w + x) * n + c] = from[(y * step * width + x * step) * n + c];
+  texture.image = { width: w, height: h, data: out };
+}
+
+/**
+ * @param longest how many pixels a side can have.
+ * @param channel the only one to keep, of formats that the browser knows.
+ */
+async function decode(blob: Blob, file: string, longest: () => number, channel?: Channel): Promise<THREE.Texture> {
   const name = file.replace(/\]$/, '').toLowerCase();
   const loader =
     name.endsWith('.exr') ? new (await import('three/addons/loaders/EXRLoader.js')).EXRLoader()
@@ -18,40 +41,19 @@ async function decode(blob: Blob, file: string): Promise<THREE.Texture> {
   if (loader) {
     const url = URL.createObjectURL(blob);
     try {
-      return await (loader as THREE.Loader<THREE.Texture>).loadAsync(url);
+      const texture = await (loader as THREE.Loader<THREE.Texture>).loadAsync(url);
+      if (texture instanceof THREE.DataTexture) thin(texture, longest());
+      return texture;
     } finally {
       URL.revokeObjectURL(url);
     }
   }
-  const image = await createImageBitmap(blob, {
-    imageOrientation: 'flipY', // USD's UV origin is the bottom left corner
-    premultiplyAlpha: 'none',
-    colorSpaceConversion: 'none',
-  });
+  const image = await unpack({ blob, longest, channel });
+  if (!image) throw new Error('Not an image');
   const texture = new THREE.Texture(image);
   texture.flipY = false;
   texture.needsUpdate = true;
   return texture;
-}
-
-/** Copies one channel into all of them, since three.js reads fixed channels. */
-function isolate(texture: THREE.Texture, channel: number, scale: number, bias: number) {
-  const image = texture.image as ImageBitmap;
-  if (!(image instanceof ImageBitmap)) return texture;
-  const canvas = new OffscreenCanvas(image.width, image.height);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(image, 0, 0);
-  const pixels = ctx.getImageData(0, 0, image.width, image.height);
-  const d = pixels.data;
-  for (let i = 0; i < d.length; i += 4) {
-    d[i] = d[i + 1] = d[i + 2] = d[i + channel] * scale + bias * 255;
-    d[i + 3] = 255;
-  }
-  const out = new THREE.DataTexture(d, image.width, image.height);
-  out.generateMipmaps = true;
-  out.minFilter = THREE.LinearMipmapLinearFilter;
-  out.magFilter = THREE.LinearFilter;
-  return out;
 }
 
 function release(m: THREE.Material) {
@@ -68,26 +70,31 @@ export class Materials {
   private infos = new Map<string, Promise<MaterialInfo>>();
   private images = new Map<string, Promise<THREE.Texture | null>>();
   private built = new Map<string, THREE.Material>();
-  private pending = new Set<Promise<void>>();
+  private pending = new Map<THREE.Material, Promise<void>>();
   private gone = false;
+  private used = 0;
 
   constructor(private time: number, private changed: () => void, private anisotropy: number) {}
 
-  image(file: string): Promise<THREE.Texture | null> {
-    let image = this.images.get(file);
+  image(file: string, channel?: Channel): Promise<THREE.Texture | null> {
+    const key = JSON.stringify([file, channel]);
+    let image = this.images.get(key);
     if (!image) {
       // Tiled textures are not supported yet; the first tile stands in.
       image = usd.asset(file.replace('<UDIM>', '1001'))
-        .then((blob) => blob && decode(blob, file))
+        .then((blob) => blob && decode(blob, file, () => roomFor(this.used), channel))
         .catch(() => null)
         .then((texture) => {
+          const { width, height, data } = (texture?.image ?? {}) as { width?: number; height?: number; data?: Uint8Array };
+          // A third more for the smaller versions.
+          this.used += (data?.byteLength ?? (width ?? 0) * (height ?? 0) * 4) * 4 / 3;
           if (!texture && !this.gone) {
             this.missing.add(file);
             this.changed();
           }
           return texture;
         });
-      this.images.set(file, image);
+      this.images.set(key, image);
     }
     return image;
   }
@@ -104,8 +111,8 @@ export class Materials {
       });
       if (path) {
         m.color.setRGB(0.18, 0.18, 0.18);
-        const job: Promise<void> = this.apply(m, path, uvNames).finally(() => this.pending.delete(job));
-        this.pending.add(job);
+        this.pending.set(m, this.apply(m, path, uvNames)
+          .catch(() => {}).finally(() => this.pending.delete(m)));
       } else {
         if (hasColors) m.vertexColors = true;
         else m.color.setRGB(...(item.color ?? [0.5, 0.5, 0.5] as Vec3));
@@ -122,7 +129,7 @@ export class Materials {
 
   /** Waits until everything asked for so far looks right, but not forever. */
   async ready(limit = 5000) {
-    await Promise.race([Promise.allSettled([...this.pending]),
+    await Promise.race([Promise.allSettled([...this.pending.values()]),
       new Promise((done) => setTimeout(done, limit))]);
   }
 
@@ -155,10 +162,10 @@ export class Materials {
   private async apply(m: THREE.MeshPhysicalMaterial, path: string, uvNames: string[]) {
     let info = this.infos.get(path);
     if (!info) this.infos.set(path, (info = usd.material(path, this.time)));
-    const { shader, inputs } = await info;
+    const { shader, inputs, path: prim } = await info;
     if (this.gone) return;
     if (shader !== 'UsdPreviewSurface') {
-      this.unsupported.add(path);
+      this.unsupported.add(prim);
       m.color.setRGB(0.5, 0.5, 0.5);
       this.changed();
       return;
@@ -188,12 +195,11 @@ export class Materials {
     m.transparent = m.opacity < 1 && !m.alphaTest;
 
     const texture = async (input: TextureInput, srgb: boolean, gray: boolean) => {
-      const image = await this.image(input.file);
+      const index = gray ? 'rgba'.indexOf(input.output) : -1;
+      const image = await this.image(input.file, index < 0 ? undefined
+        : { index, scale: input.scale?.[index] ?? 1, bias: input.bias?.[index] ?? 0 });
       if (!image || this.gone) return null;
-      const channel = 'rgba'.indexOf(input.output);
-      let t = image.clone();
-      if (gray && channel >= 0)
-        t = isolate(image, channel, input.scale?.[channel] ?? 1, input.bias?.[channel] ?? 0);
+      const t = image.clone();
       const space = input.sourceColorSpace;
       const linear = space === 'raw' || (space !== 'sRGB' && !srgb) ||
         image.type !== THREE.UnsignedByteType;
@@ -255,6 +261,9 @@ export class Materials {
     m.needsUpdate = true;
     this.changed();
   }
+
+  /** Resolves when a material has its textures. */
+  settled = (m: THREE.Material) => this.pending.get(m);
 
   dispose() {
     this.gone = true;

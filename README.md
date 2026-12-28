@@ -52,18 +52,35 @@ selection and the view.
 
 ## Console
 
-The console lists what USD complains about and what was edited. It also runs JavaScript,
-with commands for the scene that work like the edits in the page:
+The console lists what USD complains about and what was edited. It also runs Python, with
+USD's own modules (`Usd`, `UsdGeom`, `Sdf`, …) on the open scene:
 
-```js
-for (const p of prims('', 'Sphere')) set(p + '.radius', get(p + '.radius') * 2)
-
-const row = add('Xform', '/World', 'Row')
-for (let i = 0; i < 5; i++) move(add('Cube', row), [i * 3, 0, 0])
+```py
+for p in stage.Traverse():
+    if p.IsA(UsdGeom.Sphere):
+        UsdGeom.Sphere(p).GetRadiusAttr().Set(0.5)
 ```
 
-`help()` lists the commands. A run is one step to undo, and changes nothing if it fails.
-The page cannot stop a script that never ends, so save before you try a risky loop.
+As in usdview, there is `stage`, `prim`, `prims`, `frame` and the useful part of
+`usdviewApi`. `help` lists them. Tab completes names and prim paths. *Run file…* runs a
+`.py` file, and so does dropping one on the page.
+
+Changes go to the layer with the pencil, and a run is one step to undo. Scripts cannot
+write to your disk; saving stays with the page. There is Python's standard library, but
+nothing else, such as numpy. The page cannot stop a script that never ends.
+
+Python is about 7 MB and is only downloaded once the console is used.
+
+## Large scenes
+
+Files are read in pieces, as USD asks for them, so their size on disk hardly matters.
+The scene is there before its payloads are. Those come in while you look around, and show
+up as boxes until then. *Stop* leaves out the rest. *Load payloads* and *Unload payloads*
+in the menu of a prim do that by hand.
+
+A page can have 4 GB of memory for USD. When that gets tight, or there is more geometry
+than can be drawn, loading stops and says so. Copies of the same thing are drawn together,
+textures get smaller the more there are, and only the 16 strongest lights are used.
 
 ## Opening scenes
 
@@ -77,31 +94,35 @@ called `Shot`.
 
 ## Building
 
-Needs Node 24, git, Python 3, CMake 3.27 or newer, Ninja and Bash (Git Bash on Windows).
+Needs Node 24, git, Python 3.14, CMake 3.27 or newer, Ninja and Bash (Git Bash on Windows).
 
 ```sh
 npm install
-npm run sdk    # compiles OpenUSD into .deps/, once
+npm run sdk    # compiles OpenUSD into .deps/ and gets Python, once
 npm run core   # compiles native/src
 npm run dev
 ```
 
 `npm test` checks the core in Node. `npm run test:page` checks the page in
-Chrome, after `npm run build` and with `npm run preview` running.
+Chrome, after `npm run build` and with `npm run preview` running, or in Firefox with
+`BROWSER=firefox`.
 
 | Folder | Contents |
 |---|---|
-| `native/` | The C++ core: asset resolver, queries, edits, transforms, undo, and extraction of what to draw |
+| `native/` | The C++ core: asset resolver, queries, edits, transforms, undo, extraction of what to draw, and Python |
 | `src/core/` | The worker that runs the core, its client, and the shared types |
 | `src/files/` | Dialogs, drops, remembered folders, and looking up files by path |
 | `src/viewport/` | The three.js renderer |
 | `src/hierarchy.ts` | The rows of the hierarchy panel, folding and search |
 | `src/edits.ts`, `src/saving.ts` | Changing layers, and putting them into files |
 | `src/gizmo.ts`, `src/prims.ts` | Moving prims by hand, and adding, renaming, reparenting and deleting them |
-| `src/core/script.ts` | The commands of the console |
+| `native/python/` | What the console adds to Python |
+| `native/split.py` | Splits the core in two, so that Python only comes when it is needed |
 | `src/log.ts` | What the console lists |
 | `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
 | `tools/make_sample.py` | Writes the sample scene |
 
 OpenUSD is built without threads. Threads would need response headers that GitHub
 Pages cannot send.
+
+Python is CPython as built by [Pyodide](https://pyodide.org), linked into the core.

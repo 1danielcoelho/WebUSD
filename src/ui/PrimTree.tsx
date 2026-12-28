@@ -1,7 +1,7 @@
 // The hierarchy panel. Only the rows in view are drawn, so large stages stay quick.
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, viewport } from '../app';
+import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
 import { ancestors, isUnder } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import { edit, editedLayer, placeOf } from '../edits';
@@ -188,7 +188,9 @@ export function PrimTree() {
               <Icon name={row.variant ? 'variant' : primIcon(row.type)} />
               {renaming.value === row.path ? <NameField name={row.name} /> : <span class="row-name">{row.name}</span>}
               <span class="row-type">{row.label}</span>
-              {row.tags.map((t) => <span key={t} class="tag" title={TAGS[t]}>{t}</span>)}
+              {row.tags.map((t) => t === 'pay' && row.unloaded
+                ? <span key={t} class="tag unloaded" title="Has payloads that are not loaded. Its menu has a command for that.">unloaded</span>
+                : <span key={t} class="tag" title={TAGS[t]}>{t}</span>)}
             </div>
           ))}
         </div>
@@ -207,6 +209,9 @@ export function PrimTree() {
         {row && <>
           <hr />
           <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
+          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, true)}>Load payloads</button>
+          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, false)}>Unload payloads</button>
+          <hr />
           <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
           <hr />
           <button disabled={!place} onClick={() => startAdding(row.path)}>Add prim below…</button>

@@ -429,14 +429,15 @@ std::string stageInfo() {
 
 // ---------------------------------------------------------------- hierarchy
 
-static const auto kAll = UsdTraverseInstanceProxies(UsdPrimAllPrimsPredicate);
+/// Not a constant, as the one of USD may not be there yet when that is initialized.
+static Usd_PrimFlagsPredicate allPrims() { return UsdTraverseInstanceProxies(UsdPrimAllPrimsPredicate); }
 
 /// One line of the hierarchy, holding all the text that the page shows on it.
 struct Row {
     std::string path, name, type, spec;
     std::string label;               // the type, or what the prim is instead
     std::vector<std::string> tags;   // short marks for composition arcs
-    bool inactive = false, variant = false, kids = false;
+    bool inactive = false, variant = false, kids = false, unloaded = false;
 
     /// Whether each of the lower-case words appears somewhere on the line.
     bool matches(const std::vector<std::string>& words) const {
@@ -451,6 +452,7 @@ struct Row {
         for (const auto& t : tags) j.val(t);
         j.endArr();
         if (inactive) j.kv("inactive", true);
+        if (unloaded) j.kv("unloaded", true);
         if (variant) j.kv("variant", true);
         j.kv("kids", kids).endObj();
     }
@@ -466,8 +468,9 @@ static Row rowOf(const UsdPrim& p) {
     if (p.HasAuthoredReferences()) r.tags.push_back("ref");
     if (p.HasAuthoredPayloads()) r.tags.push_back("pay");
     if (p.IsInstance()) r.tags.push_back("inst");
+    r.unloaded = p.IsActive() && p.HasAuthoredPayloads() && !p.IsLoaded();
     r.inactive = !p.IsActive();
-    r.kids = !p.GetFilteredChildren(kAll).empty();
+    r.kids = !p.GetFilteredChildren(allPrims()).empty();
     return r;
 }
 
@@ -502,7 +505,7 @@ std::string primChildren(const std::string& path) {
     Json j;
     j.beginArr();
     if (UsdPrim p = gStage->GetPrimAtPath(SdfPath(path)))
-        for (const UsdPrim& c : p.GetFilteredChildren(kAll)) rowOf(c).write(j);
+        for (const UsdPrim& c : p.GetFilteredChildren(allPrims())) rowOf(c).write(j);
     j.endArr();
     return j.out;
 }
@@ -532,7 +535,7 @@ std::string findRows(const std::string& id, const std::string& query, int limit)
         return true;
     };
     if (id.empty()) {
-        for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), kAll))
+        for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), allPrims()))
             if (!p.IsPseudoRoot() && !look(rowOf(p))) break;
     } else if (SdfLayerHandle layer = SdfLayer::Find(id)) {
         std::function<void(const SdfPrimSpecHandle&)> visit = [&](const SdfPrimSpecHandle& p) {
@@ -558,7 +561,7 @@ std::string primsTouchedBy(const std::string& id) {
     Json j;
     j.beginArr();
     if (SdfLayerHandle layer = SdfLayer::Find(id)) {
-        for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), kAll)) {
+        for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), allPrims())) {
             if (p.IsPseudoRoot()) continue;
             for (const auto& spec : p.GetPrimStack()) {
                 if (spec->GetLayer() == layer && saysSomething(spec)) {
@@ -585,7 +588,7 @@ std::string primFromSpec(const std::string& id, const std::string& path) {
         return false;
     };
     if (same && uses(same)) return same.GetPath().GetString();
-    for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), kAll))
+    for (const UsdPrim& p : UsdPrimRange(gStage->GetPseudoRoot(), allPrims()))
         if (!p.IsPseudoRoot() && uses(p)) return p.GetPath().GetString();
     return "";
 }

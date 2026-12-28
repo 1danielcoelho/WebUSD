@@ -1,12 +1,12 @@
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
-  camera, cameras, canReload, choice, choose, createViewport, fileName, frustums, giveFolder, grid,
-  hasLights, layer, layers, missing, notice, open, openSample, phase, playing, progress,
+  arriving, dressing, camera, cameras, canReload, choice, choose, createViewport, fileName, frustums, giveFolder, grid,
+  hasLights, layer, layers, loading, missing, notice, open, openSample, phase, playing, progress,
   purposes, reload, sceneLights, selected, setCamera, setFrustums, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  stepOut, target, targetFollows, time, toast, togglePlay, viewport, working,
+  stepOut, stop, target, targetFollows, time, toast, togglePlay, viewport, working,
 } from '../app';
-import { redo, setTargetFollows, undo } from '../edits';
+import { redo, runFile, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
 import { drawer, toggleDrawer } from '../log';
 import { save, unsaved } from '../saving';
@@ -78,9 +78,25 @@ function TopBar() {
       <div class="status">
       {n > 0 && <button class="primary save" title={unsaved.value.map(shortPath).join('\n')}
         onClick={() => void save()}>Save {n === 1 ? '1 layer' : `${n} layers`}</button>}
-      {progress.value && <span class="progress" role="status">{progress.value}</span>}
+      <Progress />
       </div>
     </header>
+  );
+}
+
+function Progress() {
+  const rest = loading.value, geometry = arriving.value;
+  if (progress.value) return <span class="progress" role="status">{progress.value}</span>;
+  if (!rest && !geometry) return dressing.value ? <span class="progress" role="status">Preparing materials</span> : null;
+  const count = (n: number) => n.toLocaleString();
+  // The next payloads wait for the geometry of the ones before.
+  const much = geometry && geometry.total > 200;
+  return (
+    <span class="progress" role="status">
+      {rest && !much ? `Loading payloads, ${count(rest.done)} of ${count(rest.done + rest.left)}`
+        : `Loading geometry, ${count(geometry!.done)} of ${count(geometry!.total)}`}
+      {rest && <button title="Leave out what is not loaded yet" onClick={() => void stop()}>Stop</button>}
+    </span>
   );
 }
 
@@ -197,10 +213,10 @@ function Timeline() {
 function Splitter({ name }: { name: string }) {
   return <div class="splitter" onPointerDown={(e) => {
     const el = e.currentTarget, app = el.parentElement!, from = e.clientX;
-    const width = parseFloat(getComputedStyle(app).getPropertyValue(name));
+    const width = (el.previousElementSibling as HTMLElement).offsetWidth;
     el.setPointerCapture(e.pointerId);
     el.onpointermove = (m) => app.style.setProperty(name,
-      `${Math.min(Math.max(width + m.clientX - from, 150), 640)}px`);
+      `${Math.min(Math.max(width + m.clientX - from, 150), innerWidth * 0.8)}px`);
     el.onlostpointercapture = () => { el.onpointermove = null; };
   }} />;
 }
@@ -226,7 +242,10 @@ export function App() {
       e.preventDefault();
       depth = 0;
       dragging.value = false;
-      if (e.dataTransfer && isFile(e)) void open(() => intake.openDrop(e.dataTransfer!));
+      if (!e.dataTransfer || !isFile(e)) return;
+      const [first] = e.dataTransfer.files;
+      if (first?.name.endsWith('.py') && phase.value === 'ready') void runFile(first);
+      else void open(() => intake.openDrop(e.dataTransfer!));
     });
     addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'o') {

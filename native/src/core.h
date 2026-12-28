@@ -65,5 +65,11 @@ std::string preview(const VtValue& value, size_t maxItems = 12);
 /// layer that authored it. Not resolved, so it is set for missing files too.
 std::string assetPathOf(const UsdAttribute& attr, UsdTimeCode time);
 
+/// Set while a call may wait for the page to find a file.
+extern bool gMayWait;
+
+/// Set while a script runs. Its files would only end up in memory, so it may not write any.
+extern bool gInScript;
+
 /// Takes the paths USD asked for and did not find since the last call.
 std::vector<std::string> takeMisses();

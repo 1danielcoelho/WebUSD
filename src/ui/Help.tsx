@@ -21,7 +21,7 @@ function About() {
         <div><dt>OpenUSD</dt><dd>{version.value}, compiled to WebAssembly</dd></div>
         <div><dt>3D view</dt><dd>three.js, an approximation of usdview</dd></div>
         <div><dt>Source</dt><dd><a href="https://github.com/1danielcoelho/WebUSD" target="_blank">GitHub</a></dd></div>
-        <div><dt>Licenses</dt><dd>{['OpenUSD', 'oneTBB', 'three', 'preact'].map((name) => (
+        <div><dt>Licenses</dt><dd>{['OpenUSD', 'oneTBB', 'Python', 'three', 'preact'].map((name) => (
           <a key={name} href={`licenses/${name}.txt`} target="_blank">{name}</a>))}</dd></div>
       </dl>
       <form method="dialog"><button class="primary">Close</button></form>
@@ -62,6 +62,13 @@ function Controls() {
           <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
           <Key on={['`']}>Open or close the console</Key>
           <Key on={['?']}>Show this list</Key>
+        </Group>
+        <Group name="Console">
+          <Key on={['Enter']}>Run what you typed, or go on with a block</Key>
+          <Key on={['Shift Enter']}>Another line</Key>
+          <Key on={['Ctrl Enter']}>Run it in any case</Key>
+          <Key on={['Tab']}>Complete a name or a path</Key>
+          <Key on={['↑', '↓']}>What you typed before</Key>
         </Group>
       </div>
       <form method="dialog"><button class="primary">Close</button></form>

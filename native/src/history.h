@@ -29,11 +29,6 @@ private:
     bool _done = false;
 };
 
-/// Makes one step out of all transactions until endGroup(), with this label.
-void beginGroup(const std::string& label);
-/// @param keep false takes back what the group has done.
-void endGroup(bool keep);
-
 /// These return false if there is nothing to undo or redo.
 bool undoStep();
 bool redoStep();

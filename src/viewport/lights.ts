@@ -29,6 +29,16 @@ function withTarget(light: THREE.SpotLight) {
   return light;
 }
 
+/** How much light one gives altogether, to tell which matter most. */
+export function powerOf(light: THREE.Object3D): number {
+  if (light instanceof THREE.DirectionalLight) return light.intensity && Infinity;
+  if (!(light instanceof THREE.Light)) return 0;
+  const { r, g, b } = light.color;
+  const size = light instanceof THREE.RectAreaLight ? light.width * light.height
+    : light instanceof THREE.SpotLight ? 1 : 4;
+  return light.intensity * size * Math.max(r, g, b);
+}
+
 export function updateLight(light: THREE.Object3D, info: LightInfo) {
   const r = info.radius ?? 0.5, w = info.width ?? 1, h = info.height ?? 1;
   const L = info.intensity;

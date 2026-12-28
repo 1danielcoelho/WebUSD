@@ -33,14 +33,17 @@
 #include "pxr/usd/usdSkel/root.h"
 
 #include <emscripten/val.h>
+#include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 
 using emscripten::val;
 
 namespace {
 
-const auto kDrawn = UsdTraverseInstanceProxies(UsdPrimDefaultPredicate);
+/// Not a constant, as USD's own may not be there yet when that is initialized.
+Usd_PrimFlagsPredicate drawnPrims() { return UsdTraverseInstanceProxies(UsdPrimDefaultPredicate); }
 
 struct Item {
     UsdPrim prim;
@@ -54,7 +57,13 @@ struct Item {
 };
 
 std::vector<Item> gItems;
+/// The items there are, by path and instancer, so that none is added twice.
+std::set<std::pair<SdfPath, SdfPath>> gSeen;
+/// Instancers that draw what is at or below a prim outside of them.
+std::multimap<SdfPath, SdfPath> gProtoUsers;
 UsdGeomXformCache gXforms;
+UsdShadeMaterialBindingAPI::BindingsCache gBindings;
+UsdShadeMaterialBindingAPI::CollectionQueryCache gCollections;
 UsdSkelCache gSkels;
 std::map<SdfPath, std::shared_ptr<SkinBinding>> gSkins;
 /// Prims outside of a skinned mesh that its shape depends on.
@@ -101,8 +110,12 @@ bool itemVisible(const Item& item, UsdTimeCode time) {
     return !im || im.ComputeVisibility(time) != UsdGeomTokens->invisible;
 }
 
-/// World matrices of every visible instance of the item's prototype.
-std::vector<float> instanceMatrices(const Item& item, UsdTimeCode time) {
+/// More copies of one thing than this are too much for the page.
+constexpr size_t kCopies = 300'000;
+
+/// World matrices of every visible instance of the item's prototype. If there are
+/// too many, `every` is set to more than one, and only one of that many is drawn.
+std::vector<float> instanceMatrices(const Item& item, UsdTimeCode time, size_t* every) {
     UsdGeomPointInstancer inst(item.instancer);
     VtMatrix4dArray xforms;
     VtIntArray protos;
@@ -113,9 +126,14 @@ std::vector<float> instanceMatrices(const Item& item, UsdTimeCode time) {
     const std::vector<bool> mask = inst.ComputeMaskAtTime(time);
     const GfMatrix4d world = gXforms.GetLocalToWorldTransform(item.instancer);
     std::vector<float> out;
+    const size_t mine = std::count(protos.begin(), protos.end(), item.protoIndex);
+    *every = mine / kCopies + 1;
+    size_t n = 0;
+    out.reserve(mine / *every * 16 + 16);
     for (size_t i = 0; i < std::min(xforms.size(), protos.size()); ++i) {
         if (protos[i] != item.protoIndex) continue;
         if (!mask.empty() && !mask[i]) continue;
+        if (n++ % *every) continue;
         append(out, xforms[i] * world);
     }
     return out;
@@ -137,7 +155,9 @@ bool gprimVaries(const UsdPrim& p) {
 
 void writeMaterials(Json& j, const UsdPrim& prim) {
     auto bound = [](const UsdPrim& p) {
-        UsdShadeMaterial m = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial();
+        UsdPrim m = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(&gBindings, &gCollections).GetPrim();
+        // Copies made by scene graph instancing share their materials, too.
+        if (m && m.IsInstanceProxy()) m = m.GetPrimInPrototype();
         return m ? m.GetPath().GetString() : std::string();
     };
     j.key("materials").beginArr();
@@ -224,6 +244,8 @@ const char* kindOf(const UsdPrim& p) {
 
 void writeItem(Json& j, const UsdPrim& prim, const char* kind, const Parent& ctx,
                UsdTimeCode time) {
+    if (!gSeen.emplace(prim.GetPath(), ctx.instancer ? ctx.instancer.GetPath() : SdfPath()).second)
+        return;
     Item item;
     item.prim = prim;
     item.kind = kind;
@@ -291,8 +313,8 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
     if (prim.IsA<UsdSkelRoot>()) {
         const UsdSkelRoot root(prim);
         std::vector<UsdSkelBinding> bindings;
-        if (gSkels.Populate(root, kDrawn) &&
-            gSkels.ComputeSkelBindings(root, &bindings, kDrawn)) {
+        if (gSkels.Populate(root, drawnPrims()) &&
+            gSkels.ComputeSkelBindings(root, &bindings, drawnPrims())) {
             for (const auto& b : bindings) {
                 const UsdSkelSkeletonQuery skel = gSkels.GetSkelQuery(b.GetSkeleton());
                 if (!skel) continue;
@@ -326,6 +348,7 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
             sub.instancer = prim;
             sub.protoRoot = root;
             sub.protoIndex = (int)i;
+            if (!targets[i].HasPrefix(prim.GetPath())) gProtoUsers.emplace(targets[i], prim.GetPath());
             visit(j, root, sub, time);
         }
         return;
@@ -336,18 +359,34 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
     } else if (prim.IsA<UsdGeomGprim>()) {
         gUnsupported.emplace_back(prim.GetPath().GetString(), prim.GetTypeName().GetString());
     }
-    for (const UsdPrim& c : prim.GetFilteredChildren(kDrawn)) visit(j, c, ctx, time);
+    for (const UsdPrim& c : prim.GetFilteredChildren(drawnPrims())) visit(j, c, ctx, time);
 }
 
 }  // namespace
 
+/// Forgets what was looked up on the stage before a change.
+static void clearCaches() {
+    gXforms.Clear();
+    gBindings.clear();
+    gCollections.clear();
+}
+
 void clearScene() {
     gItems.clear();
+    gSeen.clear();
+    gProtoUsers.clear();
     gSkins.clear();
     gSkinSources.clear();
     gUnsupported.clear();
-    gXforms.Clear();
+    clearCaches();
     gSkels.Clear();
+}
+
+static void writeUnsupported(Json& j) {
+    j.key("unsupported").beginArr();
+    for (const auto& [path, type] : gUnsupported)
+        j.beginObj().kv("path", path).kv("type", type).endObj();
+    j.endArr();
 }
 
 std::string buildScene(double t) {
@@ -356,19 +395,67 @@ std::string buildScene(double t) {
     gXforms.SetTime(time);
     Json j;
     j.beginObj().key("items").beginArr();
-    for (const UsdPrim& p : gStage->GetPseudoRoot().GetFilteredChildren(kDrawn))
+    for (const UsdPrim& p : gStage->GetPseudoRoot().GetFilteredChildren(drawnPrims()))
         visit(j, p, Parent(), time);
     j.endArr();
-    j.key("unsupported").beginArr();
-    for (const auto& [path, type] : gUnsupported)
-        j.beginObj().kv("path", path).kv("type", type).endObj();
-    j.endArr().endObj();
+    writeUnsupported(j);
+    j.endObj();
+    return j.out;
+}
+
+/// Where to start again so that a prim that was loaded is seen in its context.
+static UsdPrim outerOf(const UsdPrim& prim) {
+    UsdPrim out = prim;
+    for (UsdPrim p = prim; p; p = p.GetParent())
+        if (p.IsA<UsdGeomPointInstancer>() || p.IsA<UsdSkelRoot>()) out = p;
+    return out;
+}
+
+std::string extendScene(const std::vector<std::string>& prims) {
+    const UsdTimeCode time = gXforms.GetTime();
+    clearCaches();
+    gXforms.SetTime(time);
+    gUnsupported.clear();
+    // Loading a prim replaces it.
+    for (Item& item : gItems)
+        for (UsdPrim* p : {&item.prim, &item.instancer, &item.protoRoot})
+            if (!p->IsValid() && !p->GetPath().IsEmpty()) *p = gStage->GetPrimAtPath(p->GetPath());
+
+    SdfPathSet roots;
+    for (const std::string& path : prims) {
+        const UsdPrim prim = gStage->GetPrimAtPath(SdfPath(path));
+        if (!prim) continue;
+        roots.insert(outerOf(prim).GetPath());
+        for (const SdfPath& p : prim.GetPath().GetPrefixes())
+            for (auto [it, end] = gProtoUsers.equal_range(p); it != end; ++it) roots.insert(it->second);
+    }
+    Json j;
+    j.beginObj().key("items").beginArr();
+    SdfPath last;
+    for (const SdfPath& path : roots) {
+        if (!last.IsEmpty() && path.HasPrefix(last)) continue;
+        last = path;
+        const UsdPrim prim = gStage->GetPrimAtPath(path);
+        if (!prim || !drawnPrims()(prim)) continue;
+        Parent ctx;
+        bool drawn = true;
+        for (UsdPrim p = prim.GetParent(); p && !p.IsPseudoRoot(); p = p.GetParent()) {
+            drawn &= drawnPrims()(p);
+            UsdGeomImageable im{p};
+            ctx.moves |= gXforms.TransformMightBeTimeVarying(p) || (im && varies(im.GetVisibilityAttr()));
+        }
+        if (UsdGeomImageable im{prim.GetParent()}) ctx.purpose = im.ComputePurposeInfo();
+        if (drawn) visit(j, prim, ctx, time);
+    }
+    j.endArr();
+    writeUnsupported(j);
+    j.endObj();
     return j.out;
 }
 
 val geometry(int id) {
     val out = val::object();
-    if (id < 0 || id >= (int)gItems.size()) return out;
+    if (id < 0 || id >= (int)gItems.size() || !gItems[id].prim) return out;
     const Item& item = gItems[id];
     const UsdTimeCode time = gXforms.GetTime();
     if (std::string(item.kind) == "shape") {
@@ -386,7 +473,9 @@ val geometry(int id) {
     out.set("position", copyArray(b.position));
     if (!b.normal.empty()) out.set("normal", copyArray(b.normal));
     if (!b.color.empty()) out.set("color", copyArray(b.color));
-    if (!b.index.empty()) out.set("index", copyArray(b.index));
+    if (b.position.size() / 3 < 0xFFFF && !b.index.empty())
+        out.set("index", copyArray(std::vector<uint16_t>(b.index.begin(), b.index.end())));
+    else if (!b.index.empty()) out.set("index", copyArray(b.index));
     if (!b.groups.empty()) out.set("groups", copyArray(b.groups));
     if (b.pointSize > 0) out.set("pointSize", b.pointSize);
     val names = val::array(), uvs = val::array();
@@ -396,6 +485,23 @@ val geometry(int id) {
     }
     out.set("uvNames", names);
     out.set("uvs", uvs);
+    return out;
+}
+
+static val copiesOf(int id, UsdTimeCode time) {
+    size_t every = 1;
+    val out = val::object();
+    out.set("id", id);
+    out.set("matrices", copyArray(instanceMatrices(gItems[id], time, &every)));
+    out.set("every", (int)every);
+    return out;
+}
+
+val instances(const std::vector<int>& items) {
+    val out = val::array();
+    for (int id : items)
+        if (id >= 0 && id < (int)gItems.size() && gItems[id].instancer && gItems[id].prim)
+            out.call<void>("push", copiesOf(id, gXforms.GetTime()));
     return out;
 }
 
@@ -410,12 +516,8 @@ val evaluate(double t) {
     dynamic.beginArr();
     for (size_t i = 0; i < gItems.size(); ++i) {
         const Item& item = gItems[i];
-        if (item.instancer) {
-            val entry = val::object();
-            entry.set("id", (int)i);
-            entry.set("matrices", copyArray(instanceMatrices(item, time)));
-            instances.call<void>("push", entry);
-        }
+        if (!item.prim) continue;
+        if (item.instancer && item.moves) instances.call<void>("push", copiesOf((int)i, time));
         if (item.moves) {
             moved.push_back((int)i);
             visible.push_back(itemVisible(item, time));
@@ -493,8 +595,17 @@ static void writeUv(Json& j, const UsdShadeInput& stInput, UsdTimeCode time) {
 std::string materialInfo(const std::string& path, double t) {
     const UsdTimeCode time = toTime(t);
     UsdShadeMaterial mat(gStage->GetPrimAtPath(SdfPath(path)));
+    // One that the user can find.
+    SdfPath shown(path);
+    for (UsdPrim p = mat.GetPrim(); p && p.IsInPrototype(); p = gStage->GetPrimAtPath(shown)) {
+        UsdPrim top = p;
+        while (!top.IsPrototype()) top = top.GetParent();
+        const std::vector<UsdPrim> instances = top.GetInstances();
+        if (instances.empty()) break;
+        shown = shown.ReplacePrefix(top.GetPath(), instances[0].GetPath());
+    }
     Json j;
-    j.beginObj().kv("path", path);
+    j.beginObj().kv("path", shown.GetString());
     UsdShadeShader surface = mat ? mat.ComputeSurfaceSource() : UsdShadeShader();
     const TfToken id = surface ? shaderId(surface.GetPrim()) : TfToken();
     j.kv("shader", id);
