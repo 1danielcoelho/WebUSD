@@ -191,6 +191,9 @@ std::string moveComposed(const UsdPrim& prim, const SdfPath& to, UsdTimeCode tim
 std::string addPrim(const std::string& id, const std::string& parentPath, const std::string& name,
                     const std::string& type, const std::string& asset) {
     if (const std::string why = badName(name); !why.empty()) return fail(why);
+    // USD takes any type, also those that no schema has.
+    if (!type.empty() && !SdfPath::IsValidIdentifier(type))
+        return fail("“" + type + "” cannot be a type. Use letters, digits and _, and no digit at the start.");
     const Place at(id, parentPath);
     if (id.empty() && SdfPath(parentPath).IsAbsoluteRootPath() && !gStage->HasLocalLayer(targetLayer()))
         return fail("Edits go to " + targetLayer()->GetDisplayName() +

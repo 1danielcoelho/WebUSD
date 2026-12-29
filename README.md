@@ -19,6 +19,15 @@ picture is drawn by a small three.js renderer and only approximates usdview.
 Not supported yet: MaterialX, subdivision (the control cage is drawn), UDIMs beyond
 the first tile, NURBS, volumes, nested point instancers, and custom asset resolvers.
 
+## Moving around
+
+The left mouse button orbits, the middle one pans, and the wheel zooms. While the right
+one is held, the mouse looks around, W A S D fly, Q and E go down and up, and the wheel
+sets the speed. F frames the selection and Ctrl+A everything. *Help > Controls* lists the
+rest.
+
+Layers, prims and properties have a menu on the right mouse button.
+
 ## Editing
 
 The pencil in the layer list marks the layer that edits go to, whichever layer you
@@ -26,6 +35,12 @@ are looking at. It can be any layer, also a referenced one. With *Options > Alwa
 edits to the selected layer*, it follows along. Attribute values, keys, metadata,
 variants, references, payloads, relationships, materials and whether a prim is active can be changed. If a
 stronger layer hides an edit, the page says so.
+
+*Add…* in the property panel adds properties and metadata, also metadata of a property.
+Metadata of your own can have any name and type. It goes into `customData`
+(`customLayerData` for a layer), the place that USD has for it, where every other program
+can read it. A name next to USD's own fields is possible too and stays in the file, but
+USD only gives it to programs that have a plug-in declaring it.
 
 The handles in the 3D view move, rotate and scale the selected prim (W, E, R, and Q for
 none; hold Ctrl for steps). They change the transform ops that the prim has, whatever
@@ -65,7 +80,8 @@ As in usdview, there is `stage`, `prim`, `prims`, `frame` and the useful part of
 `usdviewApi`. `help` lists them. Tab completes names and prim paths. *Run file…* runs a
 `.py` file, and so does dropping one on the page.
 
-Changes go to the layer with the pencil, and a run is one step to undo. Scripts cannot
+Changes go to the layer with the pencil. A run is one step to undo, whatever it changed,
+also in layers that the script opened itself. Scripts cannot
 write to your disk; saving stays with the page. There is Python's standard library, but
 nothing else, such as numpy. The page cannot stop a script that never ends.
 

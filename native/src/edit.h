@@ -31,10 +31,6 @@ std::string setValue(const std::string& layerId, const std::string& prim, const 
 /// Removes a time sample, or the whole property if there is no time.
 std::string removeValue(const std::string& layerId, const std::string& prim,
                         const std::string& name, double time);
-std::string setMetadata(const std::string& layerId, const std::string& prim,
-                        const std::string& key, const std::string& text, int gesture);
-std::string removeMetadata(const std::string& layerId, const std::string& prim,
-                           const std::string& key);
 /// Selects a variant. An empty name removes the selection.
 std::string setVariant(const std::string& layerId, const std::string& prim,
                        const std::string& set, const std::string& name);

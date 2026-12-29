@@ -1,5 +1,5 @@
 // Things that open above the page: menus, context menus and dialogs.
-import { useSignal } from '@preact/signals';
+import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
@@ -56,6 +56,18 @@ export function ContextMenu({ x, y, close, owner, children }: {
   );
 }
 
+/** The menu that a click with the right button opened. */
+const shown = signal<{ x: number; y: number; children: ComponentChildren } | null>(null);
+/** Opens a menu at the pointer, in place of the browser's own. Fields keep theirs, to paste. */
+export function showMenu(e: MouseEvent, children: ComponentChildren) {
+  if ((e.target as Element).closest('input, textarea')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  shown.value = { x: e.clientX, y: e.clientY, children };
+}
+export const ShownMenu = () => shown.value &&
+  <ContextMenu key={`${shown.value.x},${shown.value.y}`} {...shown.value} close={() => { shown.value = null; }} />;
+
 /** A button that opens a menu of its own, also where a panel would cut that off. */
 export function MenuButton({ label, children }: { label: string; children: ComponentChildren }) {
   const at = useSignal<{ x: number; y: number } | null>(null);
@@ -83,3 +95,8 @@ export function Dialog({ title, close, wide, children }: {
     </dialog>
   );
 }
+
+/** Stands for rows that are on their way. */
+export const Skeleton = ({ rows }: { rows: number }) => (
+  <div class="skeleton" aria-hidden="true">{Array.from({ length: rows }, (_, i) => <i key={i} style={{ width: `${45 + (i * 37) % 45}%` }} />)}</div>
+);

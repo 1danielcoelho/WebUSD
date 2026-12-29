@@ -18,6 +18,11 @@ export function addTarget(to: NonNullable<typeof targeting.value>, path: string)
   return edit({ kind: 'targets', ...on, name, targets: SINGLE.test(name) ? [path] : [...targets, path] });
 }
 
+/** Set while the user makes up a property for a prim. */
+export const addingProperty = signal<{ on: Place; name: string } | null>(null);
+/** Set while the user makes up metadata for a prim, a property or a layer. */
+export const addingMetadata = signal<{ on: Place; prop?: string; name: string } | null>(null);
+
 /** Set while the user picks what a prim should reference. */
 export const referring = signal<{ on: Place; name: string } | null>(null);
 

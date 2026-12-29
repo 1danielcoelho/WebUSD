@@ -55,7 +55,7 @@ std::map<std::string, int> gSaved;
 Step* gStep = nullptr;
 
 /// Notes the inverse of each change to its layer.
-class Recorder final : public Delegate {
+class Recorder final : public SdfSimpleLayerStateDelegate {
     bool _dirty = false;
     bool _IsDirty() override { return _dirty; }
     void _MarkCurrentStateAsClean() override { _dirty = false; }
@@ -143,13 +143,6 @@ class Recorder final : public Delegate {
     void _OnPopChild(const SdfPath& p, const TfToken& f, const SdfPath& v) override { pop(p, f, v); }
 };
 
-/// Makes sure that every loaded layer has a recorder.
-void attach() {
-    for (const SdfLayerHandle& layer : SdfLayer::GetLoadedLayers())
-        if (layer && !dynamic_cast<Recorder*>(get_pointer(layer->GetStateDelegate())))
-            layer->SetStateDelegate(TfCreateRefPtr(new Recorder));
-}
-
 /// Takes the changes of a step back. They are recorded in turn if gStep is set.
 void revert(const Step& step) {
     SdfChangeBlock block;
@@ -161,7 +154,6 @@ bool move(std::vector<Step>& from, std::vector<Step>& to) {
     if (from.empty()) return false;
     const Step step = std::move(from.back());
     from.pop_back();
-    attach();
     Step back;
     back.id = step.id;
     back.label = step.label;
@@ -195,8 +187,15 @@ void writeStep(Json& j, const Step& s, bool isUndone) {
 }
 }  // namespace
 
+/// What each new layer gets for a delegate. The linker puts this in the place of
+/// SdfSimpleLayerStateDelegate::New() (CMakeLists.txt), so that also the layers that a
+/// script opens are recorded, from their first change on.
+extern "C" SdfSimpleLayerStateDelegateRefPtr
+__wrap__ZN35pxrInternal_v0_26_11__pxrReserved__27SdfSimpleLayerStateDelegate3NewEv() {
+    return TfCreateRefPtr(new Recorder);
+}
+
 Transaction::Transaction(const std::string& label, int gesture) : _gesture(gesture) {
-    attach();
     gCurrent = Step();
     gCurrent.label = label;
     gCurrent.gesture = _gesture;
@@ -209,9 +208,22 @@ Transaction::~Transaction() {
     gCurrent = Step();
 }
 
+void Transaction::settle() {
+    // Layers that only served to work something out are gone once nobody else has them.
+    // Python makes it impossible to tell from their reference count, so let go and see.
+    std::vector<SdfLayerHandle> scratch;
+    for (const auto& l : gCurrent.layers) if (l->IsAnonymous()) scratch.emplace_back(l);
+    for (const SdfLayerHandle& l : scratch) {
+        gCurrent.layers.erase(SdfLayerRefPtr(l));
+        if (l) gCurrent.layers.insert(SdfLayerRefPtr(l));
+    }
+    if (!scratch.empty()) std::erase_if(gCurrent.inverses, [](const Inverse& i) { return !i.layer; });
+}
+
 void Transaction::commit() {
     _done = true;
     gStep = nullptr;
+    settle();
     if (gCurrent.inverses.empty()) return;
     gUndone.clear();
     gCurrent.id = gNextId++;
@@ -224,7 +236,8 @@ void Transaction::commit() {
     gDone.push_back(std::move(gCurrent));
 }
 
-std::vector<std::string> Transaction::layers() const {
+std::vector<std::string> Transaction::layers() {
+    settle();
     std::vector<std::string> out;
     for (const auto& l : gCurrent.layers) out.push_back(l->GetIdentifier());
     return out;

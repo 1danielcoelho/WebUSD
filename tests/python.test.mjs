@@ -122,3 +122,36 @@ test('forgets the scene when it is closed', () => {
   assert.equal(text('stage.GetRootLayer().identifier'), "'/sample/scene.usda'");
   assert.match(text('a'), /NameError/);
 });
+
+test('undoes what a script does to layers that it opens itself', () => {
+  usd.setTarget('/sample/scene.usda');
+  usd.FS.writeFile('/sample/other.usda', '#usda 1.0\ndef Cube "Box"\n{\n    double size = 1\n}\n');
+  const text = (id) => JSON.parse(usd.layerText(id, false)).text;
+  const before = text('/sample/scene.usda');
+  assert.deepEqual(run(`other = Sdf.Layer.FindOrOpen('/sample/other.usda')
+other.GetAttributeAtPath('/Box.size').default = 5
+del other.GetPrimAtPath('/Box').properties['size']
+Sdf.CreatePrimInLayer(other, '/Added')
+stage.GetRootLayer().subLayerPaths.append('./other.usda')
+scratch = Sdf.Layer.CreateAnonymous()
+Sdf.CreatePrimInLayer(scratch, '/Mine')`, { file: 'edit.py' }), { output: [], failed: false, selected: null });
+  assert.ok(JSON.parse(usd.primInfo('/Added', NaN)));
+  assert.deepEqual(JSON.parse(usd.layers()).steps.at(-1).label, 'Run edit.py');
+  assert.ok(JSON.parse(usd.undo()).ok);
+  assert.equal(text('/sample/scene.usda'), before);
+  assert.match(text('/sample/other.usda'), /double size = 1/);
+  assert.doesNotMatch(text('/sample/other.usda'), /Added/);
+  assert.ok(JSON.parse(usd.redo()).ok);
+  assert.match(text('/sample/other.usda'), /Added/);
+  assert.doesNotMatch(text('/sample/other.usda'), /double size/);
+  assert.equal(run('scratch.GetPrimAtPath("/Mine").name').output[0][1], "'Mine'");
+  usd.undo();
+});
+
+test('does not count what a script only makes for itself', () => {
+  const steps = () => JSON.parse(usd.layers()).steps.length;
+  const before = steps();
+  const { edited } = JSON.parse(usd.runPython('l = Sdf.Layer.CreateAnonymous()\nSdf.CreatePrimInLayer(l, "/A")\ndel l', '', [], NaN));
+  assert.equal(edited, false);
+  assert.equal(steps(), before);
+});

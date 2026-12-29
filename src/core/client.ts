@@ -1,4 +1,5 @@
 // The page's side of the worker: `usd.primInfo(...)` returns a promise.
+import { signal } from '@preact/signals';
 import { logOnce } from '../log';
 import type { Diagnostic } from './types';
 import type { Api } from './worker';
@@ -16,7 +17,14 @@ export function report(list: Diagnostic[]) {
   for (const { level, text } of list) logOnce(level === 'warning' ? 'warning' : 'error', text, { from: 'USD' });
 }
 
+/** How many files were read so far of the scene that is being opened. */
+export const reading = signal(0);
+
 worker.onmessage = ({ data }) => {
+  if (data.reading) {
+    reading.value = data.reading;
+    return;
+  }
   if (data.log?.length) report(data.log);
   const call = waiting.get(data.id);
   waiting.delete(data.id);

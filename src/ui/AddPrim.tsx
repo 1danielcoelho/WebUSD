@@ -10,6 +10,7 @@ import { usdFiles } from '../files/intake';
 import { add, adding, addReference, addTarget, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { Dialog } from './Popups';
+import { TypeField } from './AddData';
 
 const TYPES: [string, string[]][] = [
   ['Groups', ['Xform', 'Scope']],
@@ -57,6 +58,7 @@ function AddPrim() {
   const { below } = adding.value!;
   const at = useSignal(below);
   const withFile = useSignal(false);
+  const type = useSignal('');
   const file = useFile();
   const close = () => { adding.value = null; };
   const into = layerNames.value.get(editedLayer.value ?? '');
@@ -80,6 +82,9 @@ function AddPrim() {
         <section><h3>Other</h3><div class="types">
           <button onClick={() => { withFile.value = true; }}><Icon name="stack" />From a file…</button>
           <button onClick={() => void add(at.value, '')}><Icon name="prim" />Without a type</button></div></section>
+        <form class="other-type" onSubmit={(e) => { e.preventDefault(); if (type.value.trim()) void add(at.value, type.value.trim()); }}>
+          <TypeField label="Type" of="prims" value={type.value} set={(t) => { type.value = t; }} placeholder="Any other type, also of your own" />
+          <button class="button" disabled={!type.value.trim()}>Add</button></form>
         <p class="hint">Goes into {into}.</p>
       </>}
     </Dialog>
@@ -106,7 +111,7 @@ function AddReference() {
       }}>
         {error.value && <p class="error" role="alert">{error.value}</p>}
         <FilePicker value={file.text.value} pick={(f) => { file.text.value = f; error.value = ''; }} />
-        <label class="setting"><span>Prim in there</span>
+        <label class="setting"><span>Target prim</span>
           <input class="field" placeholder="Its default prim" value={path.value} spellcheck={false}
             onInput={(e) => { path.value = e.currentTarget.value; error.value = ''; }} /></label>
         <div class="setting"><span>As</span><div class="switch" role="group" aria-label="As">

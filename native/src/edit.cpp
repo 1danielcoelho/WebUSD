@@ -63,30 +63,6 @@ std::string print(const SdfValueTypeName& type, const VtValue& v) {
     return text.substr(from, text.rfind("\n}") - from);
 }
 
-namespace {
-
-/// Reads a metadata value. The field's fallback says what type it has.
-bool parseField(const TfToken& key, const std::string& text, VtValue* out) {
-    const VtValue& like = SdfSchema::GetInstance().GetFallback(key);
-    if (like.IsHolding<std::string>()) *out = VtValue(text);
-    else if (like.IsHolding<TfToken>()) *out = VtValue(TfToken(text));
-    else if (like.IsHolding<bool>()) {
-        if (text != "true" && text != "false") return false;
-        *out = VtValue(text == "true");
-    } else if (like.IsHolding<double>() || like.IsHolding<float>() || like.IsHolding<int>()) {
-        char* end;
-        const double x = strtod(text.c_str(), &end);
-        if (text.empty() || *end || !std::isfinite(x)) return false;
-        *out = like.IsHolding<double>() ? VtValue(x)
-             : like.IsHolding<float>() ? VtValue(float(x)) : VtValue(int(x));
-    } else {
-        return false;
-    }
-    return true;
-}
-
-}  // namespace
-
 // ---------------------------------------------------------------- edits
 
 std::string setValue(const std::string& id, const std::string& primPath, const std::string& name,
@@ -131,38 +107,6 @@ std::string removeValue(const std::string& id, const std::string& primPath,
     else at.layer->EraseTimeSample(path, t);
     step.commit();
     return done();
-}
-
-static std::string editMetadata(const std::string& id, const std::string& primPath,
-                                const std::string& name, const std::string* text, int gesture) {
-    const Place at(id, primPath);
-    if (!at) return fail(at.why);
-    const TfToken key(name);
-    const bool ofStage = at.path.IsAbsoluteRootPath();
-    if (at.prim && ofStage && at.layer != gStage->GetRootLayer() &&
-        at.layer != gStage->GetSessionLayer())
-        return fail("Metadata of the stage can only be set in its root layer.");
-    VtValue v;
-    if (text && !parseField(key, *text, &v)) return fail("This is not a valid " + name + ".");
-    Complaints complaints;
-    Transaction step((text ? "Set " : "Remove ") + name +
-                     (ofStage ? " of " + at.layer->GetDisplayName() : " on " + at.path.GetName()),
-                     gesture);
-    if (!at.layer->HasSpec(at.path)) SdfJustCreatePrimInLayer(at.layer, at.path);
-    if (text) at.layer->SetField(at.path, key, v);
-    else at.layer->EraseField(at.path, key);
-    if (!complaints.mark.IsClean()) return fail(complaints.take(""));
-    step.commit();
-    const UsdPrim prim = at.prim && text ? gStage->GetPrimAtPath(SdfPath(primPath)) : UsdPrim();
-    if (!prim) return done();
-    return done({winnerOver(at.layer, prim, [&](const auto& s) { return s->HasField(key); })});
-}
-std::string setMetadata(const std::string& id, const std::string& prim, const std::string& key,
-                        const std::string& text, int gesture) {
-    return editMetadata(id, prim, key, &text, gesture);
-}
-std::string removeMetadata(const std::string& id, const std::string& prim, const std::string& key) {
-    return editMetadata(id, prim, key, nullptr, 0);
 }
 
 std::string setVariant(const std::string& id, const std::string& path, const std::string& set,

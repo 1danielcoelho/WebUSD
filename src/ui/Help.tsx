@@ -42,14 +42,17 @@ function Controls() {
       <div class="controls">
         <Group name="3D view">
           <Key on={['Left drag']}>Orbit</Key>
-          <Key on={['Right drag']}>Pan. Also Shift or Ctrl + left drag</Key>
-          <Key on={['Wheel']}>Zoom. Also middle drag</Key>
+          <Key on={['Middle drag']}>Pan. Also Shift or Ctrl + left drag</Key>
+          <Key on={['Wheel']}>Zoom</Key>
+          <Key on={['Right drag']}>Look around</Key>
+          <Key on={['W', 'A', 'S', 'D']}>Fly, while the right button is held</Key>
+          <Key on={['Q', 'E']}>The same, down and up. The wheel sets the speed, Shift is faster</Key>
           <Key on={['Click']}>Select a prim, or nothing on empty space</Key>
           <Key on={['Q', 'W', 'E', 'R']}>Select only, move, rotate, scale</Key>
           <Key on={['X']}>Axes of the scene, or of the prim</Key>
           <Key on={['Ctrl']}>While moving things: in steps</Key>
           <Key on={['F']}>Frame the selection</Key>
-          <Key on={['A']}>Frame everything</Key>
+          <Key on={['Ctrl A']}>Frame everything</Key>
           <Key on={['Space']}>Play or pause</Key>
         </Group>
         <Group name="Anywhere">

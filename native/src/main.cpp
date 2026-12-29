@@ -3,6 +3,7 @@
 #include "history.h"
 #include "inspect.h"
 #include "loading.h"
+#include "meta.h"
 #include "prims.h"
 #include "python.h"
 #include "scene.h"
@@ -265,6 +266,8 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setValue", &setValue);
     function("removeValue", &removeValue);
     opening("setMetadata", &setMetadata);
+    function("addProperty", &addProperty);
+    function("typeNames", &typeNames);
     opening("removeMetadata", &removeMetadata);
     opening("setVariant", &setVariant);
     opening("addPrim", &addPrim);

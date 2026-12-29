@@ -52,8 +52,14 @@ export type Edit =
   | { kind: 'value'; layer: string | null; prim: string; name: string; text: string; time: number }
   /** Removes the key at a time, or the whole property without a time. */
   | { kind: 'removeValue'; layer: string | null; prim: string; name: string; time?: number }
-  | { kind: 'metadata'; layer: string | null; prim: string; key: string; text: string }
-  | { kind: 'removeMetadata'; layer: string | null; prim: string; key: string }
+  /**
+   * Metadata of a prim, or of one of its properties. The key "customData:a:b" is an
+   * entry of a dictionary. If that is new, it needs a type, such as "string".
+   */
+  | { kind: 'metadata'; layer: string | null; prim: string; prop?: string; key: string; type?: string; text: string }
+  | { kind: 'removeMetadata'; layer: string | null; prim: string; prop?: string; key: string }
+  /** Adds an attribute, or a relationship if that is the type. The text is its value, or "". */
+  | { kind: 'addProperty'; layer: string | null; prim: string; name: string; type: string; uniform: boolean; text: string }
   | { kind: 'variant'; layer: string | null; prim: string; set: string; name: string }
   /** Adds a prim below another one, with a number if the name is taken. */
   | { kind: 'addPrim'; layer: string | null; prim: string; name: string; type: string; asset?: string }
@@ -193,14 +199,15 @@ export interface ListItem {
 export type ListEdit = { op: string; items: ListItem[] }[];
 
 export interface Meta {
+  /** Of an entry of a dictionary, this is "customData:a:b". */
   key: string;
   value?: MetaValue;
   /** In place of a value. */
   list?: ListEdit;
   /** The strongest layer that sets it, in the composed scene. */
   layer?: string;
-  /** Set if the value can be edited. */
-  type?: 'bool' | 'string' | 'token' | 'double' | 'int';
+  /** Set if the value can be edited: the type of an attribute, or "raw" for the text in the file. */
+  type?: string;
   /** Set in the layer that edits go to. */
   own?: boolean;
 }
@@ -222,7 +229,7 @@ export interface AttrInfo {
   own?: boolean;
   keyed?: boolean;
 }
-export interface RelInfo { name: string; authored: boolean; layer?: string; own?: boolean; targets: string[] }
+export interface RelInfo { name: string; authored: boolean; layer?: string; own?: boolean; targets: string[]; metadata?: Meta[] }
 export interface Opinion { arc: string; layer: string; path: string }
 
 /** The references or payloads that one layer gives to a prim. */

@@ -1,6 +1,6 @@
 // What the app currently shows, and everything the user can make it do.
 import { batch, computed, signal } from '@preact/signals';
-import { report, usd } from './core/client';
+import { reading, report, usd } from './core/client';
 import { ancestors, isUnder } from './core/paths';
 import type { LayerNode, Layers, OpenResult, Scene, StageInfo } from './core/types';
 import * as intake from './files/intake';
@@ -12,6 +12,8 @@ import { Viewport } from './viewport/viewport';
 
 export const phase = signal<'empty' | 'loading' | 'ready'>('empty');
 export const progress = signal('');
+/** What is being done to open a scene, until there is something to see. */
+export const opening = signal('');
 /** A message the user has to see. Shown until dismissed. */
 export const notice = signal<string | null>(null);
 export const target = signal<Target | null>(null);
@@ -59,6 +61,8 @@ export const sceneLights = signal(true);
 export const hasLights = signal(false);
 export const grid = signal(true);
 export const frustums = signal(true);
+/** Set while the user flies through the scene: how fast, compared to the start. */
+export const flying = signal<number | null>(null);
 /** Whether showing a layer also makes it the one that edits go to. */
 export const targetFollows = signal(localStorage.getItem('targetFollows') === 'true');
 
@@ -78,6 +82,7 @@ export function createViewport(host: HTMLElement) {
       if (all.length > 10) logOnce('warning', 'More materials have no UsdPreviewSurface, and are drawn in grey as well', { from: '3D view' });
     },
     onDressing: (waiting) => { dressing.value = waiting; },
+    onFly: (speed) => { flying.value = speed; },
     onLimit: (what, prim) => logOnce('warning', what, { from: '3D view', prim }),
     onProgress: (done, total) => {
       arriving.value = done < total ? { done, total } : null;
@@ -142,7 +147,7 @@ async function run(action: () => Promise<void>) {
   try {
     await action();
   } catch (e) {
-    progress.value = '';
+    progress.value = opening.value = '';
     if (phase.value === 'loading') phase.value = stage.value ? 'ready' : 'empty';
     complain(`Something went wrong: ${(e as Error).message}`);
     console.error(e);
@@ -158,9 +163,9 @@ export function inTurn(action: () => Promise<void>): Promise<void> {
 
 /** Runs one of the intake functions and opens what comes out of it. */
 export const open = (from: () => Promise<Target | Choice | null>) => run(async () => {
-  const slow = setTimeout(() => { progress.value = 'Looking for scenes'; }, 300);
+  const slow = setTimeout(() => { opening.value = 'Looking for scenes'; }, 300);
   const result = await from().finally(() => clearTimeout(slow));
-  if (progress.value === 'Looking for scenes') progress.value = '';
+  if (opening.value === 'Looking for scenes') opening.value = '';
   if (!result) return;
   if ('scenes' in result) {
     if (result.scenes.length) choice.value = result;
@@ -232,7 +237,8 @@ const unfolded = new Map<string | null, Set<string>>();
 async function load(next: Target) {
   batch(() => {
     phase.value = 'loading';
-    progress.value = 'Loading layers';
+    opening.value = 'Reading layers';
+    reading.value = 0;
     notice.value = toast.value = null;
     playing.value = false;
     stage.value = null;
@@ -254,7 +260,7 @@ async function load(next: Target) {
   if (!result.ok) {
     phase.value = 'empty';
     target.value = null;
-    progress.value = '';
+    opening.value = '';
     reportStage(result);
     const why = result.diagnostics.find((d) => d.level !== 'warning')?.text;
     complain(`${next.root.split('/').at(-1)} could not be opened.${why ? ' ' + why : ''}`);
@@ -270,7 +276,7 @@ async function load(next: Target) {
     hierarchy.value = rows;
     missing.value = result.missing;
     phase.value = 'ready';
-    progress.value = 'Loading geometry';
+    opening.value = 'Preparing the 3D view';
     revision.value++;
   });
   log('info', `Opened ${shortPath(next.root)}`);
@@ -278,7 +284,7 @@ async function load(next: Target) {
   await usd.changes(); // only those from here on matter
   reportStage(result, scene);
   // The panels already work while the geometry comes in.
-  progress.value = '';
+  opening.value = '';
   viewport.load(scene, info, at);
   readViewport();
   void loadRest(result.left);
@@ -300,7 +306,8 @@ async function loadRest(left = 0) {
   const isOn = () => loading.value && target.value === at;
   loading.value = { done: 0, left };
   await showBoxes();
-  let looked = performance.now();
+  const start = performance.now();
+  let looked = start, total = 0;
   while (isOn()) {
     // In turn with what the user does. That does not count as work, as nothing has to wait.
     await (line = line.then(() => run(async () => {
@@ -310,7 +317,9 @@ async function loadRest(left = 0) {
       missing.value = result.missing;
       reportStage(result, scene);
       const { done } = loading.value!;
-      loading.value = result.left ? { done: done + loaded.length, left: result.left } : null;
+      total = done + loaded.length;
+      loading.value = result.left ? { done: total, left: result.left } : null;
+      if (!result.left) log('info', `Loaded ${total.toLocaleString()} ${total === 1 ? 'payload' : 'payloads'} in ${Math.round((performance.now() - start) / 100) / 10} s.`);
       if (result.left && (memory > MEMORY || viewport.bytes > GEOMETRY || viewport.triangles > TRIANGLES)) await stopLoading(true);
       if (loading.value && performance.now() - looked < 2000) return;
       await showLoaded();

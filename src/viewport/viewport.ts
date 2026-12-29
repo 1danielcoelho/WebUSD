@@ -2,6 +2,7 @@
 // what to show, and reports clicks through the callbacks in its options.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Fly } from './fly';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { usd } from '../core/client';
@@ -39,6 +40,8 @@ export interface ViewportOptions {
   onDressing(waiting: boolean): void;
   /** Not everything can be drawn as it is. */
   onLimit(what: string, prim?: string): void;
+  /** The speed compared to the start, while the user flies around. Null once that is over. */
+  onFly(speed: number | null): void;
   /** Something about the materials changed, such as a texture not being found. */
   onMaterials(materials: Materials): void;
 }
@@ -105,6 +108,7 @@ export class Viewport {
   private camera = new THREE.PerspectiveCamera(40, 1, 0.1, 1000);
   private controls: OrbitControls;
   private gizmo: Gizmo;
+  private fly: Fly;
   /** A drag of the selected prim: how far it went, and from where each object. */
   private drag: { delta: THREE.Matrix4; from: Map<string, THREE.Matrix4> } | null = null;
   private entries: Entry[] = [];
@@ -196,6 +200,20 @@ export class Viewport {
 
     this.controls = new OrbitControls(this.camera, renderer.domElement);
     this.controls.addEventListener('change', () => { this.dirty = true; });
+    // The right button is for flying.
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+    this.fly = new Fly(this.camera, renderer.domElement, {
+      onMove: (ahead) => {
+        this.follow = false;
+        this.leaveCamera();
+        // Stays as far away as it was, to orbit around later.
+        const distance = this.controls.getDistance();
+        this.controls.target.copy(this.camera.position).addScaledVector(ahead, distance);
+        this.dirty = true;
+      },
+      pace: () => this.controls.getDistance() / 2,
+      onSpeed: options.onFly,
+    });
     this.gizmo = new Gizmo(this.camera, renderer.domElement, scene, this.root, {
       onGrab: () => this.startDrag(),
       onDrag: (tool, by, delta, step) => {
@@ -1046,6 +1064,7 @@ export class Viewport {
     this.controls.target.copy(center);
     this.camera.position.copy(center).addScaledVector(direction, distance * 1.1);
     this.controls.update();
+    this.fly.speed = 1;
     if (path === null) this.bounds.copy(box);
     this.invalidate();
   }
@@ -1092,7 +1111,9 @@ export class Viewport {
     if (this.gizmo.position) sphere.expandByPoint(this.gizmo.position);
     const away = this.camera.position.distanceTo(sphere.center);
     const far = (away + sphere.radius) * 4;
-    this.camera.near = Math.max(far / 20000, (away - sphere.radius) * 0.5);
+    // From close up, near things matter more than telling far ones apart.
+    const close = Math.min(far / 20000, Math.max(far / 200000, this.controls.getDistance() * 0.05));
+    this.camera.near = Math.max(close, (away - sphere.radius) * 0.5);
     const all = this.reach.isEmpty() ? sphere : this.reach.getBoundingSphere(new THREE.Sphere());
     this.camera.far = Math.max(far, (this.camera.position.distanceTo(all.center) + all.radius) * 1.1);
     this.camera.updateProjectionMatrix();

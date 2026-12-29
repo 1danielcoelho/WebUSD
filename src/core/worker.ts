@@ -40,8 +40,10 @@ interface Core {
   setTarget(layer: string): void;
   setValue(layer: string, prim: string, name: string, text: string, time: number, gesture: number): string;
   removeValue(layer: string, prim: string, name: string, time: number): string;
-  setMetadata(layer: string, prim: string, key: string, text: string, gesture: number): string;
-  removeMetadata(layer: string, prim: string, key: string): string;
+  setMetadata(layer: string, prim: string, prop: string, key: string, type: string, text: string, gesture: number): string;
+  removeMetadata(layer: string, prim: string, prop: string, key: string): string;
+  addProperty(layer: string, prim: string, name: string, type: string, uniform: boolean, text: string): string;
+  typeNames(): string;
   setVariant(layer: string, prim: string, set: string, name: string): string;
   addPrim(layer: string, parent: string, name: string, type: string, asset: string): string;
   renamePrim(layer: string, prim: string, name: string): string;
@@ -152,8 +154,12 @@ async function provide(path: string): Promise<boolean> {
     if (blob instanceof File) modified.set(full, blob.lastModified);
   }
   tried.set(path, !!blob);
+  // Opening may take a while, and is a single call.
+  if (blob && !isOpen) self.postMessage({ reading: ++count });
   return !!blob;
 }
+/** How many files were read to open the scene. */
+let count = 0;
 
 /** Takes all files away from the core. */
 function forgetFiles() {
@@ -290,8 +296,9 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
   switch (e.kind) {
     case 'value': return JSON.parse(core.setValue(layer, e.prim, e.name, e.text, e.time, gesture));
     case 'removeValue': return JSON.parse(core.removeValue(layer, e.prim, e.name, e.time ?? NaN));
-    case 'metadata': return JSON.parse(await opening('setMetadata', layer, e.prim, e.key, e.text, gesture));
-    case 'removeMetadata': return JSON.parse(await opening('removeMetadata', layer, e.prim, e.key));
+    case 'metadata': return JSON.parse(await opening('setMetadata', layer, e.prim, e.prop ?? '', e.key, e.type ?? '', e.text, gesture));
+    case 'removeMetadata': return JSON.parse(await opening('removeMetadata', layer, e.prim, e.prop ?? '', e.key));
+    case 'addProperty': return JSON.parse(core.addProperty(layer, e.prim, e.name, e.type, e.uniform, e.text));
     case 'variant': return JSON.parse(await opening('setVariant', layer, e.prim, e.set, e.name));
     case 'addPrim': return JSON.parse(await opening('addPrim', layer, e.prim, e.name, e.type, e.asset ?? ''));
     case 'rename': return JSON.parse(await opening('renamePrim', layer, e.prim, e.name));
@@ -319,6 +326,7 @@ const api = {
     forgetFiles();
     read = reader(source);
     root = path;
+    count = 0;
     if (!(await provide(path))) return { ok: false, missing: [path], diagnostics: [] };
     const result = await openAll();
     isOpen = result.ok;
@@ -424,6 +432,8 @@ const api = {
   propertyInfo: (prim: string, name: string, time: number): PropertyInfo | null =>
     JSON.parse(core.propertyInfo(prim, name, time)),
   materials: (): string[] => JSON.parse(core.materials()),
+  /** The types that attributes and prims can have. */
+  typeNames: (): { values: string[]; prims: string[] } => JSON.parse(core.typeNames()),
   primsTouchedBy: (layer: string): string[] => JSON.parse(core.primsTouchedBy(layer)),
   primFromSpec: (layer: string, path: string) => core.primFromSpec(layer, path),
   /** @param prim the composed prim that the spec was selected through, if any. */

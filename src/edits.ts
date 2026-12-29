@@ -78,7 +78,7 @@ export async function edit(e: Edit): Promise<EditResult> {
   return result;
 }
 /** Edits from places that show by themselves what is wrong. */
-const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addReference', 'targets']);
+const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addProperty', 'addReference', 'targets']);
 
 /** "a", "a and b" or "a, b and c". */
 const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
@@ -86,7 +86,8 @@ const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, 
 /** Puts an edit into the console, and tells what one may not expect. */
 function finish(e: Edit, result: EditResult) {
   if (!result.ok) return;
-  const to = 'text' in e ? ` to ${e.text.length > 80 ? e.text.slice(0, 80) + '…' : e.text || '""'}`
+  const to = e.kind === 'addProperty' ? ` as ${e.type}${e.text ? `, set to ${e.text.slice(0, 80)}` : ''}`
+    : 'text' in e ? ` to ${e.text.length > 80 ? e.text.slice(0, 80) + '…' : e.text || '""'}`
     : e.kind === 'targets' ? ` to ${e.targets.join(', ') || 'nothing'}`
     : e.kind === 'variant' ? ` to ${e.name || 'none'}` : result.value ? `: ${result.value}` : '';
   const where = ('layer' in e && e.layer) || layers.value!.target;

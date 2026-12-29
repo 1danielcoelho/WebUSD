@@ -2,6 +2,7 @@
 // Every function returns a JSON string.
 #include "inspect.h"
 #include "edit.h"
+#include "meta.h"
 
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -619,14 +620,17 @@ static const char* sourceName(UsdResolveInfoSource s) {
     }
 }
 
-/// The type of a metadata value that setMetadata() can change, or "".
-static std::string editableType(const VtValue& v) {
-    if (v.IsHolding<bool>()) return "bool";
-    if (v.IsHolding<std::string>()) return "string";
-    if (v.IsHolding<TfToken>()) return "token";
-    if (v.IsHolding<double>() || v.IsHolding<float>()) return "double";
-    if (v.IsHolding<int>()) return "int";
-    return "";
+/// Starts an object for a field, or for an entry of a dictionary.
+static void writeEntry(Json& j, const std::string& key, const VtValue& v, const SdfLayerHandle& from, bool own) {
+    const std::string type = metaType(key, v);
+    j.beginObj().kv("key", key);
+    if (!type.empty()) j.kv("type", type);
+    if (own) j.kv("own", true);
+    if (!type.empty()) j.kv("value", metaText(v));
+    else if (!writeList(j, v, from)) {
+        j.key("value");
+        writeValue(j, v);
+    }
 }
 
 /// @param specs the opinions on the object, strongest first.
@@ -636,19 +640,15 @@ static void writeMetadata(Json& j, const UsdMetadataValueMap& data, const Specs&
                           const std::set<TfToken>& skip = {},
                           const SdfSpecHandle& own = SdfSpecHandle()) {
     j.beginArr();
-    for (const auto& [k, v] : data) {
-        if (skip.count(k)) continue;
-        j.beginObj().kv("key", k);
-        if (const std::string type = editableType(v); !type.empty()) j.kv("type", type);
-        if (own && own->HasField(k)) j.kv("own", true);
-        SdfLayerHandle from;
-        for (const auto& s : specs) if (s && s->HasField(k)) { from = s->GetLayer(); break; }
-        if (from) j.kv("layer", from->GetIdentifier());
-        if (!writeList(j, v, from)) {
-            j.key("value");
-            writeValue(j, v);
-        }
-        j.endObj();
+    for (const auto& [field, value] : data) {
+        if (skip.count(field)) continue;
+        eachEntry(field, value, [&](const std::string& k, const VtValue& v) {
+            SdfLayerHandle from;
+            for (const auto& s : specs) if (hasMeta(s, k)) { from = s->GetLayer(); break; }
+            writeEntry(j, k, v, from, hasMeta(own, k));
+            if (from) j.kv("layer", from->GetIdentifier());
+            j.endObj();
+        });
     }
     j.endArr();
 }
@@ -848,7 +848,11 @@ std::string propertyInfo(const std::string& primPath, const std::string& name, d
         j.endArr();
     }
     j.key("metadata");
-    writeMetadata(j, prop.GetAllMetadata(), prop.GetPropertyStack(time), {SdfFieldKeys->Default, SdfFieldKeys->TimeSamples});
+    UsdEditTarget target;
+    const SdfPath ownPath = lockOf(p, &target).empty() ? target.MapToSpecPath(prop.GetPath()) : SdfPath();
+    writeMetadata(j, prop.GetAllMetadata(), prop.GetPropertyStack(time),
+                  {SdfFieldKeys->Default, SdfFieldKeys->TimeSamples},
+                  ownPath.IsEmpty() ? SdfSpecHandle() : target.GetLayer()->GetObjectAtPath(ownPath));
     j.key("stack").beginArr();
     for (const auto& spec : prop.GetPropertyStack(time)) {
         j.beginObj();
@@ -888,16 +892,10 @@ static void writeFields(Json& j, const SdfLayerHandle& layer, const SdfPath& pat
             if (std::all_of(all.begin(), all.end(), [](const auto& o) { return o.IsIdentity(); }))
                 continue;
         }
-        j.beginObj().kv("key", f);
-        if (const std::string type = editableType(v); !type.empty()) {
-            j.kv("type", type);
-            if (own) j.kv("own", true);
-        }
-        if (!writeList(j, v, layer)) {
-            j.key("value");
-            writeValue(j, v);
-        }
-        j.endObj();
+        eachEntry(f, v, [&](const std::string& k, const VtValue& x) {
+            writeEntry(j, k, x, layer, own && (k != f.GetString() || !metaType(k, x).empty()));
+            j.endObj();
+        });
     }
     j.endArr();
 }
@@ -994,7 +992,9 @@ std::string specInfo(const std::string& id, const std::string& pathString,
         if (own) j.kv("own", true);
         j.key("targets").beginArr();
         for (const auto& t : r->GetTargetPathList().GetAppliedItems()) j.val(t.GetString());
-        j.endArr().endObj();
+        j.endArr().key("metadata");
+        writeFields(j, layer, r->GetPath(), own, {SdfFieldKeys->TargetPaths});
+        j.endObj();
     }
     j.endArr();
     j.endObj();

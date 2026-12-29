@@ -3,7 +3,7 @@
 import { useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
-import { fileName, layerColors, layerNames, layers, phase } from '../app';
+import { arriving, dressing, fileName, layerColors, layerNames, layers, loading, opening, phase, progress, stop } from '../app';
 import { jump } from '../edits';
 import { drawer, entries, toggleDrawer, unseen } from '../log';
 import { Console } from './Console';
@@ -36,11 +36,43 @@ function History() {
   );
 }
 
-export function Drawer() {
-  const height = useSignal(200);
+/** What is going on right now, and how much of it is done, from 0 to 1. */
+function activity(): { text: string; done?: number; stop?: boolean } | null {
+  const rest = loading.value, geometry = arriving.value;
+  const of = (what: string, done: number, total: number) => (
+    { text: `Loading ${what}, ${done.toLocaleString()} of ${total.toLocaleString()}`, done: done / total });
+  if (opening.value) return null; // has a place of its own
+  if (progress.value) return { text: progress.value };
+  if (rest) return { ...of('payloads', rest.done, rest.done + rest.left), stop: true };
+  if (geometry) return of('geometry', geometry.done, geometry.total);
+  return dressing.value ? { text: 'Preparing materials' } : null;
+}
+
+/** The console's button and, next to it in the same frame, what it has to say. */
+function ConsoleBar() {
   const n = unseen.value.length;
   const bad = unseen.value.some((e) => e.level === 'error');
   const last = entries.value.at(-1);
+  const isOpen = drawer.value === 'console', now = activity();
+  return (
+    <div class={`console-bar ${isOpen ? 'open' : ''}`}>
+      <Toggle which="console" title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and Python to work on the scene with ( ` )'}>
+        Console<span class="counts">{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</span></Toggle>
+      <div class="line-out">
+        {now ? <div class="progress" role="status">
+          <i class={now.done === undefined ? 'bar' : ''} style={now.done === undefined ? undefined : { width: `${now.done * 100}%` }} />
+          <span class="cut">{now.text}</span>
+          {now.stop && <button class="stop" title="Leave out what is not loaded yet" onClick={() => void stop()}>Stop</button>}
+        </div>
+          : !isOpen && <button class={`last cut ${last?.level ?? ''}`} title={last?.text} tabIndex={-1}
+            onClick={() => toggleDrawer('console')}>{last?.text ?? 'Nothing so far'}</button>}
+      </div>
+    </div>
+  );
+}
+
+export function Drawer() {
+  const height = useSignal(200);
   const steps = layers.value?.steps.filter((s) => !s.undone).length ?? 0;
   const resize = (e: PointerEvent) => {
     const el = e.currentTarget as HTMLElement;
@@ -58,11 +90,8 @@ export function Drawer() {
       </section>}
       <nav>
         <Toggle which="history" title="Everything you changed, to go back and forth">
-          History{steps > 0 && <small>{steps}</small>}</Toggle>
-        <Toggle which="console" title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and Python to work on the scene with ( ` )'}>
-          Console{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</Toggle>
-        {last && drawer.value !== 'console' && <button class={`last cut ${last.level}`} title={last.text}
-          onClick={() => toggleDrawer('console')}>{last.text}</button>}
+          History<small>{steps || ''}</small></Toggle>
+        <ConsoleBar />
       </nav>
     </footer>
   );

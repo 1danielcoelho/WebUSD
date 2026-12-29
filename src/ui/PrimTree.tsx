@@ -1,13 +1,13 @@
 // The hierarchy panel. Only the rows in view are drawn, so large stages stay quick.
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
+import { hierarchy, layer, layerNames, phase, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
 import { ancestors, isUnder } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import { edit, editedLayer, placeOf } from '../edits';
 import { dragged, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename } from '../prims';
 import { Icon, primIcon } from './icons';
-import { ContextMenu } from './Popups';
+import { ContextMenu, Skeleton } from './Popups';
 
 const ROW = 24;
 const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
@@ -136,6 +136,7 @@ export function PrimTree() {
   const openMenu = (e: MouseEvent, row?: PrimRow) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!rows) return;
     if (row) void selectRow(row.path);
     menu.value = { x: e.clientX, y: e.clientY, row };
   };
@@ -157,12 +158,13 @@ export function PrimTree() {
         {matches && <span class="found" role="status">
           {matches.size ? `${matches.size.toLocaleString()}${rows!.moreMatches ? '+' : ''} found` : 'None found'}</span>}
       </label>
-      <button class="icon-button" title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
+      <button class="icon-button" disabled={!rows} title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
       <div class="tree" ref={box} tabIndex={0} role="tree" onKeyDown={onKey}
         onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
         {...dropOn('/')} data-over={over.value === '/' || undefined}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) over.value = null; }}
         onScroll={(e) => { scroll.value = e.currentTarget.scrollTop; }}>
+        {!rows && (phase.value === 'loading' ? <Skeleton rows={9} /> : <p class="hint">The prims of a scene show up here.</p>)}
         <div class="rows" style={{ height: `${lines.length * ROW}px` }}>
           {lines.slice(first, last).map(({ row, depth, open, match }, i) => (
             <div key={row.path} role="treeitem" aria-selected={row.path === current}

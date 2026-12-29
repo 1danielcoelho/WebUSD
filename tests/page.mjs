@@ -47,7 +47,7 @@ async function runCheck(browser, name, run) {
   const t = {
     page,
     ready: () => page.waitForFunction(() => document.querySelector('.app.ready') &&
-      !document.querySelector('.progress, [aria-busy=true]'), { timeout: 30000 }),
+      !document.querySelector('.opening, .progress, [aria-busy=true]'), { timeout: 30000 }),
     /** Clicks a layer in the list on the left, or its eye. */
     layer: (name, part = '.tab-main') => page.evaluate((name, part) => {
       const tab = [...document.querySelectorAll('.rail .tab')].find((t) => t.textContent.trim() === name);
@@ -127,6 +127,21 @@ async function runCheck(browser, name, run) {
         return !!hit;
       }, text, within, kind);
       assert.ok(ok, `no button "${text}"`);
+    },
+    /** Clicks a button of a section of the property panel. */
+    section: async (title, button) => {
+      const ok = await page.evaluate((title, button) => {
+        const section = [...document.querySelectorAll('.inspector .section')].find((s) => s.querySelector('summary').textContent.trim().startsWith(title));
+        const hit = [...section?.querySelectorAll('button') ?? []].findLast((b) => b.textContent.trim().startsWith(button));
+        hit?.click();
+        return !!hit;
+      }, title, button);
+      assert.ok(ok, `no button "${button}" in ${title}`);
+    },
+    /** Opens the menu of the right mouse button on something. */
+    menu: async (selector) => {
+      await (await page.waitForSelector(selector)).click({ button: 'right' });
+      await page.waitForSelector('.context');
     },
     text: (selector) => page.evaluate((s) =>
       [...document.querySelectorAll(s)].map((e) => e.textContent.trim()), selector),
@@ -587,9 +602,9 @@ check('console and cameras', async (t) => {
   await t.page.keyboard.press('q');
   const shot = async () => (await (await t.page.$('.canvas')).screenshot()).toString('base64');
   const shown = await shot();
-  await t.click('Cameras', '.top', 'label');
+  await t.click('Camera frustums', '.top', 'label');
   assert.ok(await shot() !== shown);
-  await t.click('Cameras', '.top', 'label');
+  await t.click('Camera frustums', '.top', 'label');
   assert.ok(await shot() === shown);
 });
 check('running Python, and the history', async (t) => {
@@ -884,7 +899,7 @@ check('references, up to the file on disk', async (t) => {
   await t.ready();
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
-  await t.click('Add', '.inspector');
+  await t.section('References', 'Add');
   await t.until(() => document.querySelectorAll('.choices button').length === 8);
   // The prim itself is in there, so this must not work.
   await t.page.keyboard.type('scene.usda');
@@ -936,9 +951,9 @@ check('file first, then its folder', async (t) => {
   await t.ready();
   // The next time, the page knows the folder and finds everything at once.
   // Loading can be too short to notice, so look for the panel being replaced.
-  await t.page.evaluate(() => { document.querySelector('.rail').dataset.old = ''; });
+  await t.page.evaluate(() => { document.querySelector('.row').dataset.old = ''; });
   await t.click('Open file');
-  await t.until(() => document.querySelector('.rail:not([data-old])'));
+  await t.until(() => document.querySelector('.row:not([data-old])') && !document.querySelector('.row[data-old]'));
   await t.ready();
   assert.deepEqual(await t.text('.banner'), []);
   await t.page.reload();
@@ -1095,6 +1110,208 @@ check('a package, by upload', async (t) => {
   await t.ready();
   await t.until(() => /package\.usdz/.test(document.querySelector('.title')?.textContent));
   assert.ok((await t.text('.row')).length > 0);
+});
+check('nothing moves by itself', async (t) => {
+  await t.page.evaluateOnNewDocument(() => {
+    window.moved = [];
+    const about = (n) => n?.closest ? `${n.tagName}.${n.className}` : String(n?.nodeName);
+    // Also the browser's own notion of it. Firefox has none.
+    if (PerformanceObserver.supportedEntryTypes.includes('layout-shift')) new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) if (!e.hadRecentInput) window.moved.push(...e.sources.map((s) => about(s.node)));
+    }).observe({ type: 'layout-shift', buffered: true });
+  });
+  await t.page.goto(URL_);
+  const places = () => t.page.evaluate(() => ['.rail', '.tree', '.inspector', '.canvas', '.timeline', '.bottom', '.console-bar', '.line-out']
+    .map((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [s, b.x, b.y, b.width, b.height].join(' '); }));
+  const before = await places();
+  await t.page.evaluate(() => {
+    window.sizes = new Set();
+    const look = () => { const { width, height } = document.querySelector('.canvas').getBoundingClientRect(); window.sizes.add(`${width} ${height}`); requestAnimationFrame(look); };
+    look();
+  });
+  await t.click('Sample scene');
+  // At once, before there is anything to put in there.
+  await t.until(() => document.querySelector('.opening') || document.querySelector('.app.ready'));
+  assert.deepEqual(await places(), before);
+  await t.ready();
+  assert.deepEqual(await places(), before);
+  // The name in the title is centered, so it does start somewhere else.
+  assert.deepEqual((await t.page.evaluate(() => window.moved)).filter((m) => m !== 'P.title'), []);
+  // A growing count of problems does not push the last line away.
+  assert.equal(await t.page.evaluate(() => {
+    const left = () => document.querySelector('.line-out').getBoundingClientRect().left;
+    const before = left();
+    document.querySelector('.counts').innerHTML = '<span class="count">99+</span>';
+    return left() - before;
+  }), 0);
+  for (const prim of ['/World/Ball', '/World/Floor', '/World/CrateA']) {
+    // The material is there as soon as the rest is.
+    await t.page.evaluate(() => {
+      window.titles = [];
+      const watch = () => {
+        const now = document.querySelector('.inspector h1')?.textContent + ': ' + [...document.querySelectorAll('.section > summary')].map((s) => s.textContent.match(/[A-Za-z ]+/)[0]);
+        if (window.titles.at(-1) !== now) window.titles.push(now);
+      };
+      window.watcher?.disconnect();
+      (window.watcher = new MutationObserver(watch)).observe(document.querySelector('.inspector').parentElement, { childList: true, subtree: true });
+    });
+    await t.row(prim);
+    await t.about('Selected prim', prim.split('/').at(-1));
+    await new Promise((r) => setTimeout(r, 300));
+    const titles = await t.page.evaluate(() => window.titles);
+    assert.equal(titles.length, 1, titles.join('\n'));
+    assert.match(titles[0], /Material,Properties/);
+  }
+  assert.deepEqual(await places(), before);
+  assert.equal(await t.page.evaluate(() => window.sizes.size), 1);
+});
+check('scrollbars have a place of their own', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.page.setViewport({ width: 1400, height: 420 });
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  const room = () => t.page.$eval('.inspector', (e) => [e.clientWidth, e.scrollHeight > e.clientHeight]);
+  const [narrow, scrolls] = await room();
+  await t.page.setViewport({ width: 1400, height: 1400 });
+  const [wide, stillScrolls] = await room();
+  assert.deepEqual([scrolls, stillScrolls], [true, false]);
+  assert.equal(narrow, wide);
+});
+check('menus of layers and properties', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const layer = async (name, command) => {
+    const at = await t.page.evaluateHandle((name) => [...document.querySelectorAll('.rail .tab')].find((x) => x.textContent.trim() === name), name);
+    await at.click({ button: 'right' });
+    await t.page.waitForSelector('.context');
+    await t.click(command, '.context');
+    await t.ready();
+  };
+  await layer('layout.usda', 'Send edits here');
+  assert.equal(await t.target(), 'layout.usda');
+  await layer('lighting.usda', 'Mute');
+  await t.until(() => document.querySelector('.tab.muted')?.textContent.includes('lighting.usda'));
+  await layer('lighting.usda', 'Unmute');
+  await t.until(() => !document.querySelector('.tab.muted'));
+  await layer('scene.usda', 'Collapse all below');
+  assert.ok(!(await t.text('.tab')).includes('layout.usda'));
+  assert.ok((await t.text('.tab')).includes('tentacle_geo.usda'));
+  await layer('scene.usda', 'Collapse all layers');
+  assert.ok(!(await t.text('.tab')).includes('tentacle_geo.usda'));
+  await layer('scene.usda', 'Expand all layers');
+  assert.ok((await t.text('.tab')).includes('layout.usda'));
+  await layer('scene.usda', 'Send edits here');
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  await t.menu('.prop .name[title^="primvars:displayColor"]');
+  assert.deepEqual(await t.text('.context button'), ['Show details', 'Copy name', 'Copy path', 'Copy value',
+    'Show scene.usda, which sets it', 'Add metadata…', 'Remove from scene.usda']);
+  // A weaker layer has a value for it as well.
+  await t.click('Remove', '.context');
+  await t.until(() => /^Remove primvars:displayColor from scene/.test(document.querySelector('.last')?.textContent));
+  await t.ready();
+  await t.menu('.inspector header h1');
+  await t.click('Show properties', '.context');
+  await t.until(() => /hide \d+ defaults/.test(document.querySelector('.aside').textContent));
+  await t.click('hide', '.inspector');
+  await t.until(() => /show \d+ defaults/.test(document.querySelector('.aside').textContent));
+  // That did not fold the section.
+  assert.ok(await t.page.$('.section[open] .prop'));
+});
+check('new properties, metadata and types', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  const fill = async (label, text) => {
+    await t.page.$eval(`.dialog [aria-label="${label}"]`, (e) => { e.focus(); e.select(); });
+    await t.page.keyboard.type(text);
+  };
+  await t.section('Properties', 'Add');
+  await t.page.waitForSelector('.dialog [aria-label="Name"]');
+  await fill('Name', 'weight');
+  await fill('Type', 'number');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => /no type called number/.test(document.querySelector('.dialog .error').textContent));
+  await t.click('color3f', '.dialog');
+  await fill('Value', '(1, 0, 0)');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => !document.querySelector('.dialog') && document.querySelector('.prop .name[title^="weight"]'));
+  // Metadata of the property that was just made.
+  await t.menu('.prop .name[title^="weight"]');
+  await t.click('Add metadata', '.context');
+  await t.page.waitForSelector('.dialog [aria-label="Name"]');
+  await fill('Name', 'unit');
+  await fill('Value', 'kg');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => !document.querySelector('.dialog'));
+  await t.ready();
+  await t.page.click('.prop .name[title^="weight"]');
+  await t.until(() => /kg/.test(document.querySelector('.details .line:has([title="customData:unit"])')?.textContent));
+  await t.type('customData:unit', 'lb');
+  await t.until(() => /lb/.test(document.querySelector('.details .line:has([title="customData:unit"])')?.textContent));
+  // On the prim, under any name.
+  await t.section('Metadata', 'Add');
+  await t.click('Custom', '.context');
+  await t.page.waitForSelector('.dialog [aria-label="Name"]');
+  await fill('Name', 'studioTag');
+  await t.click('Next to', '.dialog');
+  await fill('Value', '"hero"');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => document.querySelector('.section .line .name[title="studioTag"]'));
+  // A prim of a type that USD has no buttons for, and of one that it has never heard of.
+  for (const type of ['PhysicsScene', 'StudioThing']) {
+    await t.click('', 'body', '[aria-label="Add a prim"]');
+    await t.page.waitForSelector('.dialog');
+    await fill('Type', type);
+    await t.page.keyboard.press('Enter');
+    await t.about('Selected prim', type);
+    await t.ready();
+    await t.page.keyboard.press('Escape');
+    await t.row('/World');
+  }
+  await t.layer('scene.usda');
+  await t.page.waitForSelector('[aria-label="Show as"]');
+  await t.click('Text', '.overlay');
+  await t.until(() => /def StudioThing/.test(document.querySelector('.layer-text')?.textContent));
+  const text = (await t.text('.layer-text')).join();
+  assert.match(text, /custom color3f weight = \(1, 0, 0\) \(\s+customData = \{\s+string unit = "lb"/);
+  assert.match(text, /studioTag = "hero"/);
+});
+check('flying, and framing with Ctrl+A', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.page.keyboard.press('q');
+  const canvas = await t.page.$('.canvas');
+  const box = await canvas.boundingBox();
+  const picture = async () => (await canvas.screenshot({ clip: { x: 0, y: 60, width: box.width, height: 400 } })).toString('base64');
+  await t.press('a');
+  const start = await picture();
+  const { mouse, keyboard } = t.page;
+  await mouse.move(box.x + 200, box.y + 200);
+  await mouse.down({ button: 'right' });
+  await t.page.waitForSelector('.flying');
+  await keyboard.down('w');
+  await t.until(() => new Promise((r) => setTimeout(() => r(true), 400)));
+  await keyboard.up('w');
+  await mouse.wheel({ deltaY: -100 });
+  await t.until(() => /×1\.2/.test(document.querySelector('.flying').textContent));
+  await mouse.up({ button: 'right' });
+  await t.until(() => !document.querySelector('.flying'));
+  const near = await picture();
+  assert.ok(near !== start);
+  // The key was for flying, not for the tool.
+  assert.equal(await t.page.$eval('.tools [aria-pressed=true]', (b) => b.title), 'Select (Q)');
+  // Without the button it is for the tool, and nothing moves.
+  await keyboard.press('w');
+  assert.equal(await t.page.$eval('.tools [aria-pressed=true]', (b) => b.title), 'Move (W)');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(await picture() === near);
+  await t.press('a');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(await picture() !== near);
+  assert.equal(await t.page.evaluate(() => getSelection().toString()), '');
 });
 // Chrome runs all of them at once. Firefox lets pages that are not in front wait, so it gets a few windows.
 if (firefox) {

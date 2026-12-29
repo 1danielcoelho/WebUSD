@@ -1,24 +1,26 @@
-import { useSignal } from '@preact/signals';
+import { signal, useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
-  arriving, dressing, camera, cameras, canReload, choice, choose, createViewport, fileName, frustums, giveFolder, grid,
-  hasLights, layer, layers, loading, missing, notice, open, openSample, phase, playing, progress,
+  camera, cameras, canReload, choice, choose, createViewport, fileName, flying, frustums, giveFolder, grid,
+  hasLights, layer, layers, missing, notice, open, opening, openSample, phase, playing,
   purposes, reload, sceneLights, selected, setCamera, setFrustums, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  stepOut, stop, target, targetFollows, time, toast, togglePlay, viewport, working,
+  stepOut, target, targetFollows, time, toast, togglePlay, viewport, working,
 } from '../app';
+import { reading } from '../core/client';
 import { redo, runFile, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
 import { drawer, toggleDrawer } from '../log';
 import { save, unsaved } from '../saving';
 import { remove, startRename } from '../prims';
 import { AddDialogs } from './AddPrim';
+import { AddDataDialogs } from './AddData';
 import { Drawer } from './Drawer';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
 import { LayerRail } from './LayerRail';
 import { LayerText } from './LayerText';
-import { Dialog, Menu } from './Popups';
+import { Dialog, Menu, ShownMenu } from './Popups';
 import { PrimTree } from './PrimTree';
 import { LeaveDialog, SaveDialog } from './Save';
 import { Tools, toolKey } from './Tools';
@@ -52,7 +54,7 @@ function TopBar() {
       </Menu>
       <Menu label="View">
         <Check label="Grid" value={grid.value} set={setGrid} />
-        <Check label="Cameras" value={frustums.value} set={setFrustums} />
+        <Check label="Camera frustums" value={frustums.value} set={setFrustums} />
         <Check label="Lights of the scene" value={sceneLights.value && hasLights.value} set={setSceneLights} />
         <hr />
         {(['render', 'proxy', 'guide'] as const).map((p) => (
@@ -60,7 +62,7 @@ function TopBar() {
             set={(on) => setPurpose(p, on)} />))}
         <hr />
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
-        <button onClick={() => viewport.frame(null)}>Frame everything <kbd>A</kbd></button>
+        <button onClick={() => viewport.frame(null)}>Frame everything <kbd>Ctrl A</kbd></button>
         <hr />
         <Check label="Console" value={drawer.value === 'console'} set={() => toggleDrawer('console')} />
         <Check label="History" value={drawer.value === 'history'} set={() => toggleDrawer('history')} />
@@ -78,28 +80,35 @@ function TopBar() {
       <div class="status">
       {n > 0 && <button class="primary save" title={unsaved.value.map(shortPath).join('\n')}
         onClick={() => void save()}>Save {n === 1 ? '1 layer' : `${n} layers`}</button>}
-      <Progress />
       </div>
     </header>
   );
 }
 
-function Progress() {
-  const rest = loading.value, geometry = arriving.value;
-  if (progress.value) return <span class="progress" role="status">{progress.value}</span>;
-  if (!rest && !geometry) return dressing.value ? <span class="progress" role="status">Preparing materials</span> : null;
-  const count = (n: number) => n.toLocaleString();
-  // The next payloads wait for the geometry of the ones before.
-  const much = geometry && geometry.total > 200;
+/** What opening a scene is up to, in the middle of the empty view. */
+function Opening() {
+  if (!opening.value) return null;
+  const files = reading.value;
   return (
-    <span class="progress" role="status">
-      {rest && !much ? `Loading payloads, ${count(rest.done)} of ${count(rest.done + rest.left)}`
-        : `Loading geometry, ${count(geometry!.done)} of ${count(geometry!.total)}`}
-      {rest && <button title="Leave out what is not loaded yet" onClick={() => void stop()}>Stop</button>}
-    </span>
+    <div class="opening" role="status">
+      <strong>{phase.value === 'empty' ? 'One moment' : `Opening ${fileName.value}`}</strong>
+      <div class="bar" />
+      <span>{opening.value}{phase.value === 'loading' && files > 0 && `, ${files.toLocaleString()} ${files === 1 ? 'file' : 'files'} so far`}</span>
+    </div>
   );
 }
 
+/** Shown while the right mouse button is held. */
+const Flying = () => flying.value === null ? null : (
+  <div class="flying">
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> fly</span><span><kbd>Q</kbd><kbd>E</kbd> down, up</span>
+    <span><kbd>Wheel</kbd> speed ×{+flying.value.toPrecision(2)}</span><span><kbd>Shift</kbd> faster</span></div>
+);
+
+/** The list of missing files that the user has seen enough of. */
+const dismissed = signal<string[] | null>(null);
+
+/** Lies over the view, so that nothing moves when it comes and goes. */
 function Banner() {
   if (notice.value) return (
     <div class="banner" role="alert">
@@ -108,14 +117,15 @@ function Banner() {
     </div>
   );
   const n = missing.value.length;
-  if (phase.value !== 'ready' || !n) return null;
+  if (phase.value !== 'ready' || !n || dismissed.value === missing.value) return null;
+  const close = <button class="icon-button" aria-label="Dismiss" onClick={() => { dismissed.value = missing.value; }}><Icon name="close" /></button>;
   const files = n === 1 ? 'file that' : 'files that';
   const { source, file } = target.value!;
   if (file && intake.canUseFolders) return (
     <div class="banner">
       <span>This scene uses {n} other {files} the browser cannot reach yet.
         Choose the folder that holds the whole project.</span>
-      <button class="primary" onClick={() => void giveFolder()}>Choose folder…</button>
+      <button class="primary" onClick={() => void giveFolder()}>Choose folder…</button>{close}
     </div>
   );
   const outside = missing.value.filter((m) => !m.startsWith(source.mount + '/')).length;
@@ -125,7 +135,7 @@ function Banner() {
         ? `, ${outside} of them outside of the folder you opened. Opening a folder further up may help`
         : ''}. They are listed under the layers.</span>
       {source.kind !== 'url' &&
-        <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>}
+        <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>}{close}
     </div>
   );
 }
@@ -191,9 +201,16 @@ function SceneChoice() {
   );
 }
 
+/** Always there, also for scenes in which nothing moves. */
 function Timeline() {
-  const info = stage.value;
-  if (!info?.hasTime || info.end <= info.start) return null;
+  const info = stage.value?.hasTime && stage.value.end > stage.value.start ? stage.value : null;
+  if (!info) return (
+    <div class="timeline still" title={stage.value ? 'Nothing in this scene is animated' : undefined}>
+      <button class="icon-button" aria-label="Play" disabled><Icon name="play" /></button>
+      <span>–</span><input type="range" aria-label="Time" min={0} max={1} value={0} disabled /><span>–</span>
+      <input class="now" type="number" aria-label="Current time" disabled />
+    </div>
+  );
   return (
     <div class="timeline">
       <button class="icon-button" aria-label={playing.value ? 'Pause' : 'Play'} onClick={togglePlay}>
@@ -264,6 +281,11 @@ export function App() {
         e.preventDefault();
         if (!document.querySelector('dialog[open]')) void save();
       }
+      // Texts can be selected as a whole.
+      if (mod && key === 'a' && !(e.target as Element).closest('input, textarea, dialog, .console') && !document.querySelector('.layer-text')) {
+        e.preventDefault();
+        viewport.frame(null);
+      }
       // Fields and dialogs have their own undo.
       if (mod && (key === 'z' || key === 'y') && !(e.target as Element).closest('input, textarea, dialog')) {
         e.preventDefault();
@@ -277,7 +299,6 @@ export function App() {
       if (e.key === 'Escape' && !popup) stepOut();
       else if (e.key === '?') help.value = 'controls';
       else if (e.key === 'f') viewport.frame(selected.value);
-      else if (e.key === 'a') viewport.frame(null);
       // The key above Tab, whatever is printed on it.
       else if (e.code === 'Backquote') { e.preventDefault(); toggleDrawer('console'); }
       else if (e.key === 'F2') startRename();
@@ -288,23 +309,25 @@ export function App() {
     });
   }, []);
 
-  const ready = phase.value === 'ready';
+  const ready = phase.value === 'ready', empty = phase.value === 'empty';
   useEffect(() => { document.title = fileName.value ? `${fileName.value} – WebUSD` : 'WebUSD'; }, [fileName.value]);
   return (
-    <div class={`app ${ready ? 'ready' : ''}`} aria-busy={working.value > 0}>
+    <div class={`app ${ready ? 'ready' : ''}`} aria-busy={working.value > 0} onContextMenu={(e) => {
+      // The browser's menu is only of use where there is text.
+      if (!(e.target as Element).closest('input, textarea, dialog, .layer-text, .console')) e.preventDefault();
+    }}>
       <TopBar />
-      {ready && <><LayerRail /><Splitter name="--rail" /><PrimTree /><Splitter name="--tree" />
-        <Inspector /><Splitter name="--info" /></>}
+      <LayerRail /><Splitter name="--rail" /><PrimTree /><Splitter name="--tree" />
+      <Inspector /><Splitter name="--info" />
       <main>
-        <Banner />
         <div class="view">
           <div class="canvas" ref={host} />
-          {ready && <div class="overlay">
+          {!empty && <div class="overlay">
+            <div class={`tool-row ${layer.value && asText.value ? 'away' : ''}`}><Tools /></div>
             {layer.value && <div class="switch" role="group" aria-label="Show as">
               <button aria-pressed={!asText.value} onClick={() => { asText.value = false; }}>3D</button>
               <button aria-pressed={asText.value} onClick={() => { asText.value = true; }}>Text</button>
             </div>}
-            {!(layer.value && asText.value) && <Tools />}
             <span class="space" />
             {cameras.value.length > 0 && !(layer.value && asText.value) &&
               <select aria-label="Camera" value={camera.value ?? ''}
@@ -315,13 +338,18 @@ export function App() {
           </div>}
           {ready && layer.value && asText.value && <LayerText id={layer.value} />}
           <Welcome />
+          <Banner />
+          <Opening />
+          <Flying />
           <Toast />
         </div>
-        {ready && <Timeline />}
+        <Timeline />
       </main>
       <Drawer />
       <SceneChoice />
       <AddDialogs />
+      <AddDataDialogs />
+      <ShownMenu />
       <Help />
       <SaveDialog />
       <LeaveDialog />

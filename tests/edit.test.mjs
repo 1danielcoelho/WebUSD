@@ -73,7 +73,7 @@ test('takes a drag as one step', () => {
   const drag = (gesture, run) => { for (const v of ['0.4', '0.5', '0.6']) run(v, gesture); };
   drag(7, (v, g) => set('', '/World/Ball', 'radius', v, NaN, g));
   drag(8, (v, g) => set('', '/World/Ball', 'radius', v + '1', NaN, g));
-  drag(9, (v, g) => usd.setMetadata('', '/', 'metersPerUnit', v, g));
+  drag(9, (v, g) => usd.setMetadata('', '/', '', 'metersPerUnit', '', v, g));
   usd.undo();
   assert.equal(JSON.parse(usd.stageInfo()).metersPerUnit, 1);
   assert.equal(attr('/World/Ball', 'radius').value, '0.61');
@@ -101,9 +101,9 @@ test('undoes and redoes any mix of edits exactly', () => {
   const all = () => LAYERS.map(text).join('\n----\n');
   const PRIMS = ['/World/Ball', '/World/Floor', '/World/CrateA', '/World/Tentacle', '/World/Tentacle/Rig/Skin'];
   const edits = [
-    () => usd.setMetadata('', pick(PRIMS), pick(['comment', 'kind', 'documentation']), `x${random(9)}`, 0),
-    () => usd.setMetadata('', pick(PRIMS), 'active', pick(['true', 'false']), 0),
-    () => usd.removeMetadata('', pick(PRIMS), pick(['active', 'kind', 'comment'])),
+    () => usd.setMetadata('', pick(PRIMS), '', pick(['comment', 'kind', 'documentation', 'customData:a:b']), 'string', `x${random(9)}`, 0),
+    () => usd.setMetadata('', pick(PRIMS), '', 'active', '', pick(['true', 'false']), 0),
+    () => usd.removeMetadata('', pick(PRIMS), '', pick(['active', 'kind', 'comment', 'customData:a:b'])),
     () => usd.setValue('', pick(PRIMS), 'visibility', pick(['inherited', 'invisible']), 1, 0),
     () => usd.setValue('', pick(PRIMS), 'xformOp:translate', `(${random(9)}, 0, 1)`, random(9), random(3)),
     () => usd.setValue('', '/World/Ball', 'radius', String(random(9) + 1), 1, random(3)),
@@ -183,16 +183,16 @@ test('edits one layer directly, also inside of variants', () => {
   usd.undo();
   assert.equal(text(CRATE), before);
   const [variant] = JSON.parse(usd.specChildren(CRATE, '/Crate')).filter((r) => r.variant);
-  assert.ok(JSON.parse(usd.setMetadata(CRATE, variant.path, 'comment', 'hi', 0)).ok);
+  assert.ok(JSON.parse(usd.setMetadata(CRATE, variant.path, '', 'comment', '', 'hi', 0)).ok);
   assert.match(text(CRATE), /comment = "hi"|"hi"/);
 });
 
 test('sets metadata of prims and of the stage', () => {
   const meta = (layer, prim, key, value, gesture = 0) =>
-    JSON.parse(usd.setMetadata(layer, prim, key, value, gesture));
+    JSON.parse(usd.setMetadata(layer, prim, '', key, '', value, gesture));
   assert.ok(meta('', '/World/Floor', 'active', 'false').ok);
   assert.equal(JSON.parse(usd.primInfo('/World/Floor', 1)).active, false);
-  assert.ok(JSON.parse(usd.removeMetadata('', '/World/Floor', 'active')).ok);
+  assert.ok(JSON.parse(usd.removeMetadata('', '/World/Floor', '', 'active')).ok);
   assert.equal(JSON.parse(usd.primInfo('/World/Floor', 1)).active, true);
   assert.equal(meta('', '/World/Floor', 'active', 'maybe').ok, false);
   assert.ok(meta('', '/', 'endTimeCode', '50').ok);

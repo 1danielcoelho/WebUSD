@@ -14,6 +14,7 @@ add_executable(webusd
     src/inspect.cpp
     src/loading.cpp
     src/edit.cpp
+    src/meta.cpp
     src/place.cpp
     src/transform.cpp
     src/prims.cpp
@@ -58,6 +59,8 @@ target_link_options(webusd PRIVATE
     -sSTACK_SIZE=4MB
     -sFORCE_FILESYSTEM=1
     -sJSPI=1
+    # So that every layer is watched from the start. See history.cpp.
+    -Wl,--wrap=_ZN35pxrInternal_v0_26_11__pxrReserved__27SdfSimpleLayerStateDelegate3NewEv
     -sALLOW_TABLE_GROWTH=1
     -sEXPORTED_FUNCTIONS=__PyRuntime
     -sEXPORTED_RUNTIME_METHODS=FS,getExceptionMessage,decrementExceptionRefcount
