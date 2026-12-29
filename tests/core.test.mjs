@@ -40,7 +40,7 @@ test('shows one layer without composition', () => {
   const kids = JSON.parse(usd.specChildren('/sample/assets/crate.usda', '/Crate'));
   assert.deepEqual(kids.map((k) => k.name), ['Box', 'Looks', 'finish = metal', 'finish = wood']);
   assert.equal(JSON.parse(usd.specInfo('/sample/scene.usda', '/World/Ball', '')).spec, 'Over');
-  assert.match(JSON.parse(usd.layerText('/sample/scene.usda', false)).text, /^#usda 1\.0/);
+  assert.match(usd.layerText('/sample/scene.usda'), /^#usda 1\.0/);
 });
 
 test('extracts meshes, instances, lights and cameras', () => {

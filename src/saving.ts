@@ -1,15 +1,17 @@
 // Puts changed layers into files: over the originals on disk where the browser
 // can, or as downloads.
 import { computed, signal } from '@preact/signals';
-import { inTurn, layers, say, shortPath, target } from './app';
+import { drafts, focusLayer, inTurn, layer, layers, say, setAsText, shortPath, target } from './app';
 import { usd } from './core/client';
 import type { SaveInfo } from './core/types';
+import { applyText } from './edits';
 import { allowed } from './files/intake';
 import type { Target } from './files/intake';
 import { fileHandle } from './files/sources';
 import { zip } from './files/zip';
 
-export const unsaved = computed(() => layers.value?.unsaved ?? []);
+/** Layers with changes that are in no file yet, also those that only exist as text. */
+export const unsaved = computed(() => [...new Set([...layers.value?.unsaved ?? [], ...drafts.value.keys()])]);
 
 export interface SavePlan {
   layers: (SaveInfo & {
@@ -45,6 +47,12 @@ async function lookAt(ids: string[]): Promise<SavePlan> {
 export async function save() {
   // Take over what is being typed.
   (document.activeElement as HTMLElement | null)?.blur();
+  for (const id of drafts.value.keys()) {
+    if (await applyText(id)) continue;
+    // The user has to see what is wrong with it.
+    if (layer.value !== id) await focusLayer(id);
+    return setAsText(true);
+  }
   await inTurn(async () => {
     if (!unsaved.value.length) {
       if (target.value) say('There is nothing to save.');

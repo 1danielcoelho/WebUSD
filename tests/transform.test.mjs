@@ -40,7 +40,7 @@ const run = (tool, by, { path = BOX, step = 1e-9, time = NaN, gesture = 0 } = {}
   JSON.parse(usd.transformPrim(path, tool, by, step, time, gesture));
 const value = (name, path = BOX, time = NaN) =>
   JSON.parse(usd.primInfo(path, time)).attrs.find((a) => a.name === name)?.value;
-const text = (layer) => JSON.parse(usd.layerText(layer, true)).text;
+const text = (layer) => usd.layerText(layer);
 
 // Matrices the way USD has them: 16 numbers, applied to rows from the right.
 const mul = (a, b) => a.map((_, i) => {

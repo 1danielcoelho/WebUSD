@@ -8,6 +8,7 @@ import type { Choice, Target } from './files/intake';
 import * as gizmo from './gizmo';
 import { Hierarchy } from './hierarchy';
 import { log, logOnce, startOver } from './log';
+export { log } from './log';
 import { Viewport } from './viewport/viewport';
 
 export const phase = signal<'empty' | 'loading' | 'ready'>('empty');
@@ -39,6 +40,23 @@ export const selected = signal<string | null>(null);
 /** Selected prim spec while a single layer is shown. */
 export const selectedSpec = signal<string | null>(null);
 export const hierarchy = signal<Hierarchy | null>(null);
+/** Whether a single layer is shown as text, whenever one is shown. */
+export const asText = signal(false);
+export const textShown = computed(() => asText.value && !!layer.value);
+/** The text of a layer that was changed, but not applied to the layer yet. */
+export interface Draft { text: () => string }
+/** These count as unsaved changes. */
+export const drafts = signal<ReadonlyMap<string, Draft>>(new Map());
+export function setDraft(id: string, draft: Draft | null) {
+  if ((drafts.value.get(id) ?? null) === draft) return;
+  const next = new Map(drafts.value);
+  if (draft) next.set(id, draft);
+  else next.delete(id);
+  drafts.value = next;
+}
+/** What is wrong with a text that could not be applied. */
+export const textError = signal<{ id: string; text: string; line?: number; column?: number } | null>(null);
+
 /** What is typed into the search field of the hierarchy. */
 export const search = signal('');
 /** How many changes are under way. */
@@ -65,6 +83,10 @@ export const frustums = signal(true);
 export const flying = signal<number | null>(null);
 /** Whether showing a layer also makes it the one that edits go to. */
 export const targetFollows = signal(localStorage.getItem('targetFollows') === 'true');
+/** Whether opening a scene also loads its payloads. */
+export const loadPayloads = signal(localStorage.getItem('loadPayloads') !== 'false');
+/** Whether values change gradually from one key to the next, or stay until then. */
+export const interpolate = signal(localStorage.getItem('interpolate') !== 'false');
 
 export let viewport: Viewport;
 
@@ -141,6 +163,12 @@ export const layerNames = computed(() => {
   return names;
 });
 
+/** Whether a layer lies inside of a .usdz, so that nothing can be written to it. */
+export function isLocked(id: string): boolean {
+  const has = (l: Omit<LayerNode, 'children'> & { children?: LayerNode[] }): boolean => (l.id === id && !!l.locked) || !!l.children?.some(has);
+  return !!layers.value && (layers.value.stack.some(has) || layers.value.others.some(has));
+}
+
 // ---------------------------------------------------------------- opening
 
 async function run(action: () => Promise<void>) {
@@ -182,7 +210,7 @@ async function replaceScene(next: Target) {
 
 /** Asks before unsaved changes are lost. */
 async function mayDrop(reloading: boolean): Promise<boolean> {
-  if (!layers.value?.unsaved.length) return true;
+  if (!layers.value?.unsaved.length && !drafts.value.size) return true;
   const yes = await new Promise<boolean>((decide) => { leaving.value = { reloading, decide }; });
   leaving.value = null;
   return yes;
@@ -210,6 +238,8 @@ export async function reload() {
     }
     startOver();
     notice.value = null;
+    drafts.value = new Map();
+    textError.value = null;
     say(`Reloaded ${fileName.value}.`);
     return result;
   }, true);
@@ -248,6 +278,8 @@ async function load(next: Target) {
     hierarchy.value = null;
     loading.value = null;
     search.value = '';
+    drafts.value = new Map();
+    textError.value = null;
     target.value = next;
   });
   startOver();
@@ -256,7 +288,8 @@ async function load(next: Target) {
   viewport.clear();
   viewport.setGhosts(null);
   viewport.select(null);
-  const result = await usd.open(next.source, next.root);
+  await usd.setInterpolation(interpolate.value);
+  const result = await usd.open(next.source, next.root, loadPayloads.value);
   if (!result.ok) {
     phase.value = 'empty';
     target.value = null;
@@ -287,8 +320,13 @@ async function load(next: Target) {
   opening.value = '';
   viewport.load(scene, info, at);
   readViewport();
+  if (result.leftOut) {
+    await showBoxes();
+    log('info', `${leftOut(result.leftOut)} Load them from the View menu, or one by one in the hierarchy.`);
+  }
   void loadRest(result.left);
 }
+const leftOut = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'payload is' : 'payloads are'} not loaded.`;
 
 // ---------------------------------------------------------------- large scenes
 
@@ -348,9 +386,9 @@ async function stopLoading(full = false) {
   const n = await usd.stopLoading();
   loading.value = null;
   if (!n) return;
-  const rest = `${n.toLocaleString()} ${n === 1 ? 'payload is' : 'payloads are'} not loaded.`;
+  const rest = leftOut(n);
   if (full) complain(`This scene is too large for a web page, so ${rest} Unload what you do not need from the menu of a prim in the hierarchy, and load something else instead.`);
-  else say(`${rest} Load them from the menu of a prim in the hierarchy.`);
+  else say(`${rest} Load them from the View menu, or one by one in the hierarchy.`);
 }
 /** The user has seen enough. */
 export const stop = () => inTurn(async () => {
@@ -583,7 +621,7 @@ export async function setTime(t: number) {
 
 export function togglePlay() {
   const info = stage.value;
-  if (!info?.hasTime) return;
+  if (!info?.hasTime || textShown.value) return;
   playing.value = !playing.value;
   let last = performance.now();
   const step = (now: number) => {
@@ -620,5 +658,24 @@ export function setGrid(on: boolean) {
 export function setFrustums(on: boolean) {
   frustums.value = on;
   viewport.setFrustumsVisible(on);
+}
+export function setLoadPayloads(on: boolean) {
+  loadPayloads.value = on;
+  localStorage.setItem('loadPayloads', String(on));
+}
+export async function setInterpolate(on: boolean) {
+  interpolate.value = on;
+  localStorage.setItem('interpolate', String(on));
+  if (phase.value !== 'ready') return; // opening a scene passes it on
+  await inTurn(async () => {
+    await usd.setInterpolation(on);
+    revision.value++;
+  });
+  if (!Number.isNaN(time.value)) await setTime(time.value);
+}
+/** Shows a single layer as text, or as what it adds to the 3D view. */
+export function setAsText(on: boolean) {
+  asText.value = on;
+  if (on) playing.value = false;
 }
 export const openSample = () => open(async () => intake.openUrl('sample/scene.usda'));

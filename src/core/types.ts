@@ -79,8 +79,10 @@ export type Edit =
   | { kind: 'transform'; layer: null; prim: string; tool: TransformTool; by: number[]; step: number; time: number }
   /** Sets the whole list of a relationship, or the connections of an attribute. */
   | { kind: 'targets'; layer: string | null; prim: string; name: string; targets: string[] }
-  /** Without a material, takes away the one it has. */
+  /** Without a material, says that there is none, whatever weaker layers say. */
   | { kind: 'bind'; layer: null; prim: string; material: string }
+  /** Makes a whole layer say what the text does. */
+  | { kind: 'text'; layer: string; text: string }
   | { kind: 'undo' }
   /** Goes to the state right after a step, or before all of them for 0. */
   | { kind: 'jump'; step: number }
@@ -251,6 +253,8 @@ export interface PrimInfo {
   // Only for composed prims.
   active?: boolean;
   loaded?: boolean;
+  /** Whether it has payloads, loaded or not. */
+  payloads?: boolean;
   instance?: boolean;
   proxy?: boolean;
   kind?: string;
@@ -402,4 +406,6 @@ export interface OpenResult {
   diagnostics: Diagnostic[];
   /** How many payloads are still to be loaded. See loadMore() in worker.ts. */
   left?: number;
+  /** How many were left out, because the user wants it that way. */
+  leftOut?: number;
 }

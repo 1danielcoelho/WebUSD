@@ -7,6 +7,7 @@ import { arriving, dressing, fileName, layerColors, layerNames, layers, loading,
 import { jump } from '../edits';
 import { drawer, entries, toggleDrawer, unseen } from '../log';
 import { Console } from './Console';
+import { Scroll } from './Scroll';
 
 function Toggle({ which, title, children }: { which: 'console' | 'history'; title: string; children: ComponentChildren }) {
   return <button aria-expanded={drawer.value === which} title={title} onClick={() => toggleDrawer(which)}>{children}</button>;
@@ -23,16 +24,16 @@ function History() {
       onClick={() => { if (id !== now) jump(id); }}>
       <span class="cut">{label}</span>{rest}</button></li>
   );
-  if (phase.value !== 'ready') return <p class="hint">What you change shows up here.</p>;
+  if (phase.value !== 'ready') return null;
   return (
-    <ol class="history" ref={list}>
+    <Scroll class="history"><ol ref={list}>
       {row(0, `Opened ${fileName.value}`, null)}
       {steps.map((s) => row(s.id, s.label, <>
         {s.layers.map((l) => <span key={l} class="layer-chip" style={{ '--layer': layerColors.value.get(l) }}>
           <span class="chip" />{layerNames.value.get(l) ?? l.split('/').at(-1)}</span>)}
         {s.saved.length > 0 && <span class="tag" title={`The file has everything up to here:\n${s.saved.join('\n')}`}>saved</span>}
       </>, s.undone))}
-    </ol>
+    </ol></Scroll>
   );
 }
 
@@ -54,18 +55,19 @@ function ConsoleBar() {
   const bad = unseen.value.some((e) => e.level === 'error');
   const last = entries.value.at(-1);
   const isOpen = drawer.value === 'console', now = activity();
+  // All of it is one button, except for the one to stop.
   return (
-    <div class={`console-bar ${isOpen ? 'open' : ''}`}>
-      <Toggle which="console" title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and Python to work on the scene with ( ` )'}>
-        Console<span class="counts">{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</span></Toggle>
+    <div class={`console-bar ${isOpen ? 'open' : ''}`} onClick={() => toggleDrawer('console')}>
+      <button aria-expanded={isOpen} title={n ? `${n} new ${n === 1 ? 'problem' : 'problems'}` : 'Messages, and Python to work on the scene with ( ` )'}>
+        Console<span class="counts">{n > 0 && <span class={`count ${bad ? 'bad' : ''}`}>{n > 99 ? '99+' : n}</span>}</span></button>
       <div class="line-out">
         {now ? <div class="progress" role="status">
           <i class={now.done === undefined ? 'bar' : ''} style={now.done === undefined ? undefined : { width: `${now.done * 100}%` }} />
           <span class="cut">{now.text}</span>
-          {now.stop && <button class="stop" title="Leave out what is not loaded yet" onClick={() => void stop()}>Stop</button>}
+          {now.stop && <button class="stop" title="Leave out what is not loaded yet"
+            onClick={(e) => { e.stopPropagation(); void stop(); }}>Stop</button>}
         </div>
-          : !isOpen && <button class={`last cut ${last?.level ?? ''}`} title={last?.text} tabIndex={-1}
-            onClick={() => toggleDrawer('console')}>{last?.text ?? 'Nothing so far'}</button>}
+          : !isOpen && <div class={`last cut ${last?.level ?? ''}`} title={last?.text}>{last?.text}</div>}
       </div>
     </div>
   );

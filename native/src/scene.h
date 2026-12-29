@@ -23,6 +23,9 @@ emscripten::val instances(const std::vector<int>& items);
 /// vary, and the ids of the items whose geometry has to be fetched again.
 emscripten::val evaluate(double time);
 
+/// Forgets where things are at the current time, for when USD answers differently than before.
+void forgetTransforms();
+
 /// UsdPreviewSurface inputs of a material as JSON (MaterialInfo in types.ts).
 std::string materialInfo(const std::string& path, double time);
 

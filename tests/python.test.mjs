@@ -30,12 +30,12 @@ test('keeps names from one run to the next, and shows the last value', () => {
 });
 
 test('one run is one step to undo, in the layer with the pencil', () => {
-  const before = JSON.parse(usd.layerText('/sample/scene.usda', false)).text;
+  const before = usd.layerText('/sample/scene.usda');
   assert.equal(run('for p in stage.Traverse():\n  if p.IsA(UsdGeom.Sphere): UsdGeom.Sphere(p).GetRadiusAttr().Set(3)').failed, false);
-  assert.match(JSON.parse(usd.layerText('/sample/scene.usda', false)).text, /double radius = 3/);
+  assert.match(usd.layerText('/sample/scene.usda'), /double radius = 3/);
   assert.match(JSON.parse(usd.layers()).undo, /^Run for p in stage/);
   assert.ok(JSON.parse(usd.undo()).ok);
-  assert.equal(JSON.parse(usd.layerText('/sample/scene.usda', false)).text, before);
+  assert.equal(usd.layerText('/sample/scene.usda'), before);
   assert.ok(JSON.parse(usd.redo()).ok);
   usd.undo();
 });
@@ -126,7 +126,7 @@ test('forgets the scene when it is closed', () => {
 test('undoes what a script does to layers that it opens itself', () => {
   usd.setTarget('/sample/scene.usda');
   usd.FS.writeFile('/sample/other.usda', '#usda 1.0\ndef Cube "Box"\n{\n    double size = 1\n}\n');
-  const text = (id) => JSON.parse(usd.layerText(id, false)).text;
+  const text = (id) => usd.layerText(id);
   const before = text('/sample/scene.usda');
   assert.deepEqual(run(`other = Sdf.Layer.FindOrOpen('/sample/other.usda')
 other.GetAttributeAtPath('/Box.size').default = 5

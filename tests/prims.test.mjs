@@ -12,7 +12,7 @@ beforeEach(() => {
   usd.closeStage();
   open(usd, ROOT);
 });
-const text = (layer) => JSON.parse(usd.layerText(layer, true)).text;
+const text = (layer) => usd.layerText(layer);
 const all = () => [ROOT, LAYOUT, ANIMATION, CRATE, LIGHTING, TENTACLE].map(text);
 const prim = (path) => JSON.parse(usd.primInfo(path, 1));
 const kids = (path) => JSON.parse(usd.primChildren(path)).map((r) => r.name);

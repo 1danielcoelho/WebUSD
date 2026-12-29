@@ -71,7 +71,12 @@ interface Core {
   stageInfo(): string;
   layers(): string;
   setLayerMuted(id: string, muted: boolean): string;
-  layerText(id: string, full: boolean): string;
+  textSize(id: string): number;
+  layerText(id: string): string;
+  setLayerText(id: string, text: string): string;
+  documentation(layer: string, prim: string, name: string): string;
+  schemaDocumentation(type: string): string;
+  setInterpolation(linear: boolean): void;
   primChildren(path: string): string;
   findRows(layer: string, query: string, limit: number): string;
   primInfo(path: string, time: number): string;
@@ -117,7 +122,7 @@ let core: Core;
 /** Functions of the core that may bring in files. */
 type Opening = 'openStage' | 'loadMore' | 'setMetadata' | 'removeMetadata' | 'setVariant' | 'addPrim' | 'renamePrim'
   | 'reparentPrim' | 'deletePrim' | 'removePrim' | 'addReference' | 'removeReference' | 'undo' | 'redo' | 'jumpTo'
-  | 'setLayerMuted' | 'runPython';
+  | 'setLayerMuted' | 'setLayerText' | 'runPython';
 /** Calls one of them, which gets its files right away if the browser allows it. */
 async function opening<K extends Opening>(name: K, ...args: Parameters<Core[K]>): Promise<string> {
   const call = (n: string) => (core as unknown as Record<string, (...a: unknown[]) => string>)[n](...args);
@@ -194,8 +199,11 @@ const outcome = (ok: boolean, left = 0): OpenResult => {
 /** How long to load payloads before the scene is shown for the first time, in ms. */
 const FIRST = 1000;
 
-/** Opens the root layer, again and again until there are no more files to add. */
-async function openAll(): Promise<OpenResult> {
+/**
+ * Opens the root layer, again and again until there are no more files to add.
+ * @param all whether to load payloads.
+ */
+async function openAll(all = true): Promise<OpenResult> {
   for (;;) {
     const { ok, misses }: { ok: boolean; misses: string[] } = JSON.parse(await opening('openStage', root));
     const wanted = misses.filter((m) => isUsd(m) && !tried.has(m));
@@ -203,6 +211,7 @@ async function openAll(): Promise<OpenResult> {
     if (found.some(Boolean)) continue;
     for (const m of misses) if (isUsd(m)) missing.add(m);
     await provideMisses();
+    if (ok && !all) return { ...outcome(ok), leftOut: core.stopLoading() };
     return outcome(ok, ok ? (await loadSome(FIRST)).left : 0);
   }
 }
@@ -310,6 +319,7 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
     case 'addReference': return JSON.parse(await opening('addReference', layer, e.prim, e.list, e.asset, e.path));
     case 'removeReference': return JSON.parse(await opening('removeReference', layer, e.prim, e.list, e.op, e.index));
     case 'transform': return JSON.parse(core.transformPrim(e.prim, e.tool, e.by, e.step, e.time, gesture));
+    case 'text': return JSON.parse(await opening('setLayerText', layer, e.text));
     case 'undo': return JSON.parse(await opening('undo'));
     case 'redo': return JSON.parse(await opening('redo'));
   }
@@ -317,10 +327,14 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
 
 // ---------------------------------------------------------------- calls
 
+/** Characters that a text can have before the page or the core run out of memory. */
+const LONGEST = 200e6;
+
 const api = {
   version: () => core.version(),
 
-  async open(source: Source, path: string): Promise<OpenResult> {
+  /** @param all whether to load payloads. */
+  async open(source: Source, path: string, all = true): Promise<OpenResult> {
     core.closeStage();
     isOpen = false;
     forgetFiles();
@@ -328,10 +342,12 @@ const api = {
     root = path;
     count = 0;
     if (!(await provide(path))) return { ok: false, missing: [path], diagnostics: [] };
-    const result = await openAll();
+    const result = await openAll(all);
     isOpen = result.ok;
     return result;
   },
+  /** Whether values change gradually between keys. Stays that way for all scenes. */
+  setInterpolation: (linear: boolean) => core.setInterpolation(linear),
   /**
    * Reads all files of the open scene again. The session layer, the muted
    * layers and the edit target stay. Changes that were not saved are lost.
@@ -420,8 +436,14 @@ const api = {
 
   stageInfo: (): StageInfo => JSON.parse(core.stageInfo()),
   layers: (): Layers => JSON.parse(core.layers()),
-  layerText: (id: string, full: boolean): { text: string; elided: number } =>
-    JSON.parse(core.layerText(id, full)),
+  /** The whole layer as .usda text, or null if that would be too long. */
+  layerText(id: string): { text: string | null; size: number } {
+    const size = core.textSize(id);
+    return { text: size > LONGEST ? null : core.layerText(id), size };
+  },
+  /** What there is to read about a prim or, with a name, about a property of it. */
+  documentation: (layer: string | null, prim: string, name = '') => core.documentation(layer ?? '', prim, name),
+  schemaDocumentation: (type: string) => core.schemaDocumentation(type),
   changes: (): Changes => JSON.parse(core.takeChanges()),
   // These look at the composed stage, or at one layer if they are given one.
   children: (layer: string | null, paths: string[]): Rows =>
@@ -489,7 +511,7 @@ function buffersIn(value: unknown, out: Set<ArrayBuffer> = new Set()): Set<Array
 // One call at a time: the core has a single stage and a single thread.
 let queue: Promise<unknown> = Promise.resolve();
 /** Calls that work without an open stage. All others would crash the core. */
-const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset']);
+const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset', 'setInterpolation']);
 let isOpen = false;
 
 self.onmessage = ({ data }: MessageEvent<{ id: number; name: keyof Api; args: never[] }>) => {

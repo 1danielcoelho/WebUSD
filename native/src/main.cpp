@@ -7,6 +7,7 @@
 #include "prims.h"
 #include "python.h"
 #include "scene.h"
+#include "text.h"
 #include "transform.h"
 
 #include "pxr/base/plug/registry.h"
@@ -67,6 +68,9 @@ std::vector<SdfLayerRefPtr> gKept;
 /// What a stage hands on to the next one that is opened from the same file.
 SdfLayerRefPtr gSession;
 std::vector<std::string> gMuted;
+
+/// How USD fills the time between two keys. Not part of a scene, but up to who opens it.
+UsdInterpolationType gInterpolation = UsdInterpolationTypeLinear;
 
 void keepLayers() {
     gKept.clear();
@@ -132,6 +136,7 @@ std::string openStage(const std::string& path) {
         stage = UsdStage::Open(root, UsdStage::LoadNone);
     }
     if (stage) {
+        stage->SetInterpolationType(gInterpolation);
         gStage = stage;
         keepLayers();
     } else {
@@ -147,6 +152,15 @@ std::string openStage(const std::string& path) {
     for (const auto& m : takeMisses()) j.val(m);
     j.endArr().endObj();
     return j.out;
+}
+
+void setInterpolation(bool linear) {
+    gInterpolation = linear ? UsdInterpolationTypeLinear : UsdInterpolationTypeHeld;
+    if (!gStage) return;
+    gStage->SetInterpolationType(gInterpolation);
+    forgetTransforms();
+    // USD says that everything changed, but it is only about what moves.
+    gChanges.reset();
 }
 
 /// Prims that changed since the last call or since the stage was opened.
@@ -295,6 +309,11 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("layers", &layers);
     opening("setLayerMuted", &setLayerMuted);
     function("layerText", &layerText);
+    function("textSize", &textSize);
+    opening("setLayerText", &setLayerText);
+    function("documentation", &documentation);
+    function("schemaDocumentation", &schemaDocumentation);
+    function("setInterpolation", &setInterpolation);
     function("primChildren", &primChildren);
     function("findRows", &findRows);
     function("primInfo", &primInfo);

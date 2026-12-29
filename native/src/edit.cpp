@@ -192,22 +192,14 @@ std::string bindMaterial(const std::string& path, const std::string& material) {
     const UsdShadeMaterial to(gStage->GetPrimAtPath(material.empty() ? SdfPath("/") : SdfPath(material)));
     if (!material.empty() && !to) return fail("“" + material + "” is not a material.");
     Complaints complaints;
-    Transaction step((to ? "Bind " + to.GetPrim().GetName().GetString() + " to " : "Unbind the material of ") +
+    Transaction step((to ? "Bind " + to.GetPrim().GetName().GetString() + " to " : "Bind no material to ") +
                      at.prim.GetName().GetString());
     const TfToken name = UsdShadeTokens->materialBinding;
     {
         UsdEditContext context(gStage, at.target);
-        if (to) {
-            if (!UsdShadeMaterialBindingAPI::Apply(at.prim).Bind(to))
-                return fail(complaints.take("USD could not bind this."));
-        } else {
-            // First only what this layer says, then also what weaker ones do.
-            if (const auto spec = at.layer->GetPropertyAtPath(at.path.AppendProperty(name)))
-                at.layer->GetPrimAtPath(at.path)->RemoveProperty(spec);
-            SdfPathVector left;
-            if (const auto rel = at.prim.GetRelationship(name); rel && rel.GetTargets(&left) && !left.empty())
-                UsdShadeMaterialBindingAPI(at.prim).UnbindDirectBinding();
-        }
+        const auto binding = UsdShadeMaterialBindingAPI::Apply(at.prim);
+        if (!(to ? binding.Bind(to) : binding.UnbindDirectBinding()))
+            return fail(complaints.take("USD could not bind this."));
     }
     if (!complaints.mark.IsClean()) return fail(complaints.take(""));
     step.commit();

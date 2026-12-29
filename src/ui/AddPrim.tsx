@@ -4,10 +4,10 @@ import { useEffect } from 'preact/hooks';
 import { layer, layerNames, target } from '../app';
 import { usd } from '../core/client';
 import { ancestors } from '../core/paths';
-import type { ReferenceKind } from '../core/types';
-import { edit, editedLayer } from '../edits';
+import type { EditResult, ReferenceKind } from '../core/types';
+import { editedLayer } from '../edits';
 import { usdFiles } from '../files/intake';
-import { add, adding, addReference, addTarget, referring, targeting } from '../prims';
+import { add, adding, addReference, addTarget, isSingle, referring, setTargets, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { Dialog } from './Popups';
 import { TypeField } from './AddData';
@@ -145,19 +145,21 @@ function AddTarget() {
     }, 120);
     return () => clearTimeout(timer);
   }, [text.value]);
-  const accept = async (path: string) => {
-    const result = await addTarget(about, path);
+  const single = !about.isRelationship || isSingle(about.name);
+  const set = async (change: Promise<EditResult>) => {
+    const result = await change;
     if (result.ok) close();
     else error.value = result.error ?? 'USD did not accept this.';
   };
+  const accept = (path: string) => set(addTarget(about, path));
   return (
     <Dialog title={`Choose where ${about.name} leads`} close={close}>
       <form onSubmit={(e) => { e.preventDefault(); void accept(text.value.trim()); }}>
         {error.value && <p class="error" role="alert">{error.value}</p>}
-        {about.targets.length > 0 && <ul class="now">{about.targets.map((t) => <li key={t}><span class="value">{t}</span>
+        {!single && about.targets.length > 0 && <ul class="now">{about.targets.map((t) => <li key={t}><span class="value">{t}</span>
           <button type="button" class="icon-button" title={`Take ${t} out`} aria-label={`Take ${t} out`} onClick={async () => {
             const left = about.targets.filter((x) => x !== t);
-            const r = await edit({ kind: 'targets', ...about.on, name: about.name, targets: left });
+            const r = await setTargets(about, left);
             if (r.ok) targeting.value = { ...about, targets: left };
             else error.value = r.error ?? 'USD did not accept this.';
           }}><Icon name="close" /></button></li>)}</ul>}
@@ -165,9 +167,11 @@ function AddTarget() {
           placeholder={about.isRelationship ? 'Find a prim, or type its path' : 'Type a path, such as /World/Looks/Red/Color.outputs:rgb'}
           onInput={(e) => { text.value = e.currentTarget.value; error.value = ''; }} />
         <div class="choices files">
+          <button type="button" class="none" title="Says that it leads nowhere, whatever weaker layers say"
+            onClick={() => void set(setTargets(about, []))}>none</button>
           {found.value?.slice(0, 300).map((p) => {
             const at = p.lastIndexOf('/') + 1;
-            return <button type="button" key={p} onClick={() => {
+            return <button type="button" key={p} aria-pressed={about.targets.includes(p)} onClick={() => {
               if (about.isRelationship) void accept(p);
               else text.value = `${p}.outputs:`;
             }}><small>{p.slice(0, at)}</small>{p.slice(at)}</button>;

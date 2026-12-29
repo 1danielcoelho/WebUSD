@@ -13,7 +13,7 @@ beforeEach(() => {
   open(usd, ROOT);
 });
 
-const text = (layer) => JSON.parse(usd.layerText(layer, true)).text;
+const text = (layer) => usd.layerText(layer);
 const state = () => JSON.parse(usd.layers());
 const attr = (prim, name) => JSON.parse(usd.primInfo(prim, 1))?.attrs.find((a) => a.name === name);
 const set = (layer, prim, name, value, time = NaN, gesture = 0) =>

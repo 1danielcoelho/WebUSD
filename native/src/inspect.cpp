@@ -349,63 +349,6 @@ std::string setLayerMuted(const std::string& id, bool muted) {
     return "{}";
 }
 
-/// Shortens long arrays in place so that a layer can be shown as text.
-static void elideArrays(const SdfLayerRefPtr& layer, size_t* elided) {
-    const size_t keep = 8;
-    std::vector<SdfPath> attrs;
-    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& p) {
-        if (p.IsPropertyPath()) attrs.push_back(p);
-    });
-    auto cut = [&](VtValue& v) {
-        if (!v.IsArrayValued() || v.GetArraySize() <= keep) return false;
-        v = VtVisitValue(v, [&](const auto& x) -> VtValue {
-            if constexpr (VtIsArray<std::decay_t<decltype(x)>>::value) {
-                auto copy = x;
-                copy.resize(keep);
-                return VtValue(copy);
-            } else {
-                return VtValue(x);
-            }
-        });
-        ++*elided;
-        return true;
-    };
-    for (const SdfPath& p : attrs) {
-        VtValue v;
-        if (layer->HasField(p, SdfFieldKeys->Default, &v) && cut(v))
-            layer->SetField(p, SdfFieldKeys->Default, v);
-        if (layer->HasField(p, SdfFieldKeys->TimeSamples)) {
-            const auto times = layer->ListTimeSamplesForPath(p);
-            size_t n = 0;
-            for (double t : times) {
-                if (n++ >= keep) { layer->EraseTimeSample(p, t); ++*elided; continue; }
-                if (layer->QueryTimeSample(p, t, &v) && cut(v))
-                    layer->SetTimeSample(p, t, v);
-            }
-        }
-    }
-}
-
-std::string layerText(const std::string& id, bool full) {
-    Json j;
-    j.beginObj();
-    if (SdfLayerHandle layer = SdfLayer::Find(id)) {
-        std::string text;
-        size_t elided = 0;
-        if (full) {
-            layer->ExportToString(&text);
-        } else {
-            SdfLayerRefPtr copy = SdfLayer::CreateAnonymous(".usda");
-            copy->TransferContent(layer);
-            elideArrays(copy, &elided);
-            copy->ExportToString(&text);
-        }
-        j.kv("text", text).kv("elided", elided);
-    }
-    j.endObj();
-    return j.out;
-}
-
 // ---------------------------------------------------------------- stage
 
 std::string stageInfo() {
@@ -645,6 +588,8 @@ static void writeMetadata(Json& j, const UsdMetadataValueMap& data, const Specs&
         eachEntry(field, value, [&](const std::string& k, const VtValue& v) {
             SdfLayerHandle from;
             for (const auto& s : specs) if (hasMeta(s, k)) { from = s->GetLayer(); break; }
+            // Schemas keep their documentation in there.
+            if (!from && field == SdfFieldKeys->CustomData) return;
             writeEntry(j, k, v, from, hasMeta(own, k));
             if (from) j.kv("layer", from->GetIdentifier());
             j.endObj();
@@ -690,7 +635,7 @@ std::string primInfo(const std::string& path, double t) {
     j.kv("path", p.GetPath().GetString()).kv("name", p.GetName());
     j.kv("type", p.GetTypeName());
     j.kv("spec", TfEnum::GetDisplayName(p.GetSpecifier()));
-    j.kv("active", p.IsActive()).kv("loaded", p.IsLoaded());
+    j.kv("active", p.IsActive()).kv("loaded", p.IsLoaded()).kv("payloads", p.HasAuthoredPayloads());
     j.kv("instance", p.IsInstance()).kv("proxy", p.IsInstanceProxy());
     TfToken kind;
     UsdModelAPI(p).GetKind(&kind);
@@ -701,7 +646,8 @@ std::string primInfo(const std::string& path, double t) {
     }
     // Lights and cameras could be bound to a material as well, to no effect.
     static const std::set<TfToken> groups = {TfToken("Xform"), TfToken("Scope"), TfToken("SkelRoot"), TfToken("PointInstancer")};
-    if (p.IsA<UsdGeomGprim>() || p.IsA<UsdGeomSubset>() || groups.count(p.GetTypeName())) {
+    const bool canHaveMaterial = p.IsA<UsdGeomGprim>() || p.IsA<UsdGeomSubset>() || groups.count(p.GetTypeName());
+    if (canHaveMaterial) {
         UsdRelationship binding;
         const UsdShadeMaterial material = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(
             UsdShadeTokens->allPurpose, &binding);
@@ -776,6 +722,10 @@ std::string primInfo(const std::string& path, double t) {
     j.endArr();
 
     j.key("rels").beginArr();
+    // Whatever can have a material says so, even if nobody has given it one yet.
+    if (canHaveMaterial && !p.HasRelationship(UsdShadeTokens->materialBinding))
+        j.beginObj().kv("name", UsdShadeTokens->materialBinding).kv("authored", false)
+            .key("targets").beginArr().endArr().endObj();
     for (const UsdRelationship& r : p.GetRelationships()) {
         SdfPathVector targets;
         r.GetTargets(&targets);

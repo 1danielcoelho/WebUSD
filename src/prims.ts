@@ -1,6 +1,6 @@
 // Adding, renaming and deleting prims, as asked for by the tree and the keys.
 import { signal } from '@preact/signals';
-import { hierarchy, layer, say, selected, selectedSpec, time } from './app';
+import { hierarchy, layer, say, selected, selectedSpec, selectRow, time } from './app';
 import { usd } from './core/client';
 import type { ReferenceKind } from './core/types';
 import { edit, editedLayer, placeOf, type Place } from './edits';
@@ -11,17 +11,31 @@ export const renaming = signal<string | null>(null);
 export const adding = signal<{ below: string } | null>(null);
 /** Set while the user picks where a relationship should lead. */
 export const targeting = signal<{ on: Place; name: string; targets: string[]; isRelationship: boolean } | null>(null);
-/** Relationships that only make sense with one target. */
-const SINGLE = /^(material:binding|skel:(skeleton|animationSource)$|proxyPrim$)/;
-export function addTarget(to: NonNullable<typeof targeting.value>, path: string) {
-  const { on, name, targets } = to;
-  return edit({ kind: 'targets', ...on, name, targets: SINGLE.test(name) ? [path] : [...targets, path] });
+type Targeting = NonNullable<typeof targeting.value>;
+/** Whether a relationship only makes sense with one target. */
+export const isSingle = (name: string) => /^(material:binding|skel:(skeleton|animationSource)$|proxyPrim$)/.test(name);
+export const addTarget = (to: Targeting, path: string) => setTargets(to, isSingle(to.name) ? [path] : [...to.targets, path]);
+/** Without targets, it says that there are none, whatever weaker layers say. */
+export function setTargets({ on, name }: Targeting, targets: string[]) {
+  // USD also wants to know that the prim is one with a material.
+  if (name === 'material:binding' && !on.layer) return edit({ kind: 'bind', layer: null, prim: on.prim, material: targets[0] ?? '' });
+  return edit({ kind: 'targets', ...on, name, targets });
 }
 
 /** Set while the user makes up a property for a prim. */
 export const addingProperty = signal<{ on: Place; name: string } | null>(null);
 /** Set while the user makes up metadata for a prim, a property or a layer. */
-export const addingMetadata = signal<{ on: Place; prop?: string; name: string } | null>(null);
+export const addingMetadata = signal<{ on: Place; prop?: string; name: string;
+  /** The dictionary that it goes into, such as "assetInfo" or "customData:shotgun". */
+  into?: string } | null>(null);
+/** Dictionaries in the metadata that the user has folded. Stays from one prim to the next. */
+export const foldedMeta = signal<ReadonlySet<string>>(new Set());
+export function foldMeta(key: string, on: boolean) {
+  const next = new Set(foldedMeta.value);
+  if (on) next.add(key);
+  else next.delete(key);
+  foldedMeta.value = next;
+}
 
 /** Set while the user picks what a prim should reference. */
 export const referring = signal<{ on: Place; name: string } | null>(null);
@@ -53,11 +67,12 @@ export async function rename(name: string) {
 }
 /** The path of the row that is being dragged through the tree. */
 export const dragged = signal<string | null>(null);
-/** Moves the dragged prim, which is the selected one, below another row. */
+/** Moves the dragged prim below another row, and selects it. */
 export async function reparent(to: string) {
-  const at = selectedPrim();
   const row = dragged.value, id = layer.value;
   dragged.value = null;
+  if (row !== (id ? selectedSpec.value : selected.value)) await selectRow(row);
+  const at = selectedPrim();
   if (!at || at.row !== row || to === row) return;
   const everywhere = !at.rename.layer;
   const parent = id && everywhere && to !== '/' ? await usd.primFromSpec(id, to) : to;

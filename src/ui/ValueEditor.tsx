@@ -1,6 +1,6 @@
 // Shows a value and lets the user change it, in the way that fits its type.
 import { useSignal } from '@preact/signals';
-import { useEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import { toast } from '../app';
 import { Gesture } from '../edits';
 import { Dialog } from './Popups';
@@ -190,7 +190,8 @@ function TextField({ value, type, size, label, edit, commit, load }: EditorProps
     before.current = draft.value = text;
   };
   const editing = draft.value !== null;
-  useEffect(() => { 
+  // Before anything can be typed, or the cursor would jump.
+  useLayoutEffect(() => {
     if (!editing) return;
     box.current!.focus();
     if (!large.value) box.current!.select();

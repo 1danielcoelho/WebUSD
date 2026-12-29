@@ -505,6 +505,8 @@ val instances(const std::vector<int>& items) {
     return out;
 }
 
+void forgetTransforms() { gXforms.Clear(); }
+
 val evaluate(double t) {
     const UsdTimeCode time = toTime(t);
     gXforms.SetTime(time);

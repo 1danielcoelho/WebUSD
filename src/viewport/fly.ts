@@ -25,6 +25,8 @@ export class Fly {
   private held = new Set<string>();
   private fast = false;
   private pointer: number | null = null;
+  /** When the button was let go. */
+  private released = -Infinity;
   private pace = 1;
   private velocity = new THREE.Vector3();
   private last = 0;
@@ -36,9 +38,19 @@ export class Fly {
     canvas.addEventListener('pointermove', (e) => { if (e.pointerId === this.pointer) this.look(e.movementX, e.movementY); });
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
       canvas.addEventListener(name, (e) => {
-        if (e.pointerId === this.pointer && (e.type !== 'pointerup' || e.button === 2)) this.stop();
+        // The browser takes the capture away once the mouse is locked, which is even better.
+        if (e.pointerId === this.pointer && (e.type === 'pointerup' ? e.button === 2 : !this.isLocked)) this.stop();
       });
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('pointerlockchange', () => {
+      if (!this.isLocked) this.stop(); // the user pressed Escape
+      else if (this.pointer === null) document.exitPointerLock(); // too late
+    });
+    // Wherever the mouse is by then, letting go of the button is not a click there.
+    addEventListener('contextmenu', (e) => {
+      if (this.pointer === null && e.target !== canvas && performance.now() - this.released > 100) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
     canvas.addEventListener('wheel', (e) => {
       if (this.pointer === null) return;
       e.preventDefault();
@@ -65,15 +77,24 @@ export class Fly {
     addEventListener('blur', () => this.stop());
   }
 
+  private get isLocked() { return document.pointerLockElement === this.canvas; }
+
   private start(e: PointerEvent) {
     this.pointer = e.pointerId;
     this.pace = this.options.pace();
-    this.canvas.setPointerCapture(e.pointerId);
+    if (!this.isLocked) this.canvas.setPointerCapture(e.pointerId);
+    // Hides the mouse and lets it go on forever. Where that is not allowed, it can still leave the view.
+    // Not before others have seen this event: they could not capture the mouse any more.
+    setTimeout(() => {
+      if (this.pointer !== null && !this.isLocked) void Promise.resolve(this.canvas.requestPointerLock()).catch(() => {});
+    });
     this.options.onSpeed(this.speed);
   }
   private stop() {
     if (this.pointer === null) return;
     this.pointer = null;
+    this.released = performance.now();
+    if (this.isLocked) document.exitPointerLock();
     cancelAnimationFrame(this.next);
     this.next = 0;
     this.held.clear();

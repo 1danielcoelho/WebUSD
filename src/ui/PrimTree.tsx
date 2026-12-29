@@ -1,13 +1,15 @@
 // The hierarchy panel. Only the rows in view are drawn, so large stages stay quick.
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { hierarchy, layer, layerNames, phase, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
+import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
 import { ancestors, isUnder } from '../core/paths';
 import type { PrimRow } from '../core/types';
+import type { Hierarchy } from '../hierarchy';
 import { edit, editedLayer, placeOf } from '../edits';
 import { dragged, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename } from '../prims';
 import { Icon, primIcon } from './icons';
-import { ContextMenu, Skeleton } from './Popups';
+import { ContextMenu } from './Popups';
+import { Scroll } from './Scroll';
 
 const ROW = 24;
 const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
@@ -30,9 +32,12 @@ function NameField({ name }: { name: string }) {
     }} onBlur={(e) => finish(e.currentTarget.value)} />;
 }
 
-export function PrimTree() {
+export const PrimTree = () => (
+  <section class="tree-panel" aria-label="Hierarchy">{hierarchy.value && <Tree rows={hierarchy.value} />}</section>
+);
+
+function Tree({ rows }: { rows: Hierarchy }) {
   const id = layer.value;
-  const rows = hierarchy.value;
   const current = id ? selectedSpec.value : selected.value;
   const scroll = useSignal(0);
   const height = useSignal(600);
@@ -41,14 +46,13 @@ export function PrimTree() {
   /** The row to scroll to as soon as it is there. */
   const goal = useRef<string | null>(null);
 
-  void rows?.version.value;
-  const lines = rows?.lines ?? [];
-  const matches = rows?.matches;
+  void rows.version.value;
+  const { lines, matches } = rows;
 
   // Bring a selection made elsewhere into view.
   useLayoutEffect(() => {
     goal.current = current;
-    if (current) void rows?.reveal(current);
+    if (current) void rows.reveal(current);
   }, [current, rows]);
   // Without a selection to look at, show the first thing that was found.
   useLayoutEffect(() => {
@@ -80,11 +84,11 @@ export function PrimTree() {
   const query = search.value;
   useEffect(() => {
     const timer = setTimeout(async () => {
-      await rows?.search(query);
+      await rows.search(query);
       // Folding back must not hide what was found and selected.
       if (!query.trim() && current) {
         goal.current = current;
-        await rows?.reveal(current);
+        await rows.reveal(current);
       }
     }, query ? 150 : 0);
     return () => clearTimeout(timer);
@@ -95,8 +99,8 @@ export function PrimTree() {
     const line = lines[at];
     if (e.key === 'ArrowDown' && at + 1 < lines.length) void selectRow(lines[at + 1].row.path);
     else if (e.key === 'ArrowUp' && at > 0) void selectRow(lines[at - 1].row.path);
-    else if (e.key === 'ArrowRight' && line?.row.kids && !line.open) void rows!.toggle(line.row.path);
-    else if (e.key === 'ArrowLeft' && line?.open) void rows!.toggle(line.row.path);
+    else if (e.key === 'ArrowRight' && line?.row.kids && !line.open) void rows.toggle(line.row.path);
+    else if (e.key === 'ArrowLeft' && line?.open) void rows.toggle(line.row.path);
     else if (e.key === 'ArrowLeft' && line) {
       const up = ancestors(line.row.path).at(-1);
       if (up) void selectRow(up);
@@ -123,7 +127,7 @@ export function PrimTree() {
       if (over.value === path) return;
       over.value = path;
       clearTimeout(timer.current);
-      if (folded) timer.current = window.setTimeout(() => { if (over.value === path) void rows!.toggle(path); }, 700);
+      if (folded) timer.current = window.setTimeout(() => { if (over.value === path) void rows.toggle(path); }, 700);
     },
     onDrop: (e: DragEvent) => {
       if (!dragged.value || over.value !== path) return;
@@ -136,7 +140,6 @@ export function PrimTree() {
   const openMenu = (e: MouseEvent, row?: PrimRow) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!rows) return;
     if (row) void selectRow(row.path);
     menu.value = { x: e.clientX, y: e.clientY, row };
   };
@@ -148,7 +151,7 @@ export function PrimTree() {
   const about = row && selectedPrim();
   const place = row && placeOf(id, row.path, selected.value);
   return (
-    <section class="tree-panel" aria-label="Hierarchy">
+    <>
       <div class="tree-top"><label class="search">
         <Icon name="search" />
         <input type="search" value={query}
@@ -156,15 +159,14 @@ export function PrimTree() {
           onInput={(e) => { search.value = e.currentTarget.value; }}
           onKeyDown={(e) => { if (e.key === 'Enter' && matches) step(e.shiftKey); }} />
         {matches && <span class="found" role="status">
-          {matches.size ? `${matches.size.toLocaleString()}${rows!.moreMatches ? '+' : ''} found` : 'None found'}</span>}
+          {matches.size ? `${matches.size.toLocaleString()}${rows.moreMatches ? '+' : ''} found` : 'None found'}</span>}
       </label>
-      <button class="icon-button" disabled={!rows} title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
-      <div class="tree" ref={box} tabIndex={0} role="tree" onKeyDown={onKey}
+      <button class="icon-button" title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
+      <Scroll class="tree" box={box} tabIndex={0} role="tree" onKeyDown={onKey}
         onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
         {...dropOn('/')} data-over={over.value === '/' || undefined}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) over.value = null; }}
         onScroll={(e) => { scroll.value = e.currentTarget.scrollTop; }}>
-        {!rows && (phase.value === 'loading' ? <Skeleton rows={9} /> : <p class="hint">The prims of a scene show up here.</p>)}
         <div class="rows" style={{ height: `${lines.length * ROW}px` }}>
           {lines.slice(first, last).map(({ row, depth, open, match }, i) => (
             <div key={row.path} role="treeitem" aria-selected={row.path === current}
@@ -176,37 +178,40 @@ export function PrimTree() {
               onDragStart={(e) => {
                 e.dataTransfer!.setData('text/plain', row.path);
                 e.dataTransfer!.effectAllowed = 'all';
+                // Without selecting it, or the field that it is meant for would be gone.
                 dragged.value = row.path;
-                if (row.path !== current) void selectRow(row.path);
               }}
               onDragEnd={() => { dragged.value = over.value = null; clearTimeout(timer.current); }}
               onClick={(e) => { e.stopPropagation(); void selectRow(row.path); }}
-              onDblClick={() => { if (row.kids) void rows!.toggle(row.path); }}
+              onDblClick={() => { if (row.kids) void rows.toggle(row.path); }}
               onContextMenu={(e) => openMenu(e, row)}>
               <button class={`fold ${open ? 'open' : ''}`} tabIndex={-1} aria-hidden={!row.kids}
                 style={{ visibility: row.kids ? 'visible' : 'hidden' }}
                 onDblClick={(e) => e.stopPropagation()}
-                onClick={(e) => { e.stopPropagation(); void rows!.toggle(row.path); }}><Icon name="chevron" /></button>
+                onClick={(e) => { e.stopPropagation(); void rows.toggle(row.path); }}><Icon name="chevron" /></button>
               <Icon name={row.variant ? 'variant' : primIcon(row.type)} />
               {renaming.value === row.path ? <NameField name={row.name} /> : <span class="row-name">{row.name}</span>}
               <span class="row-type">{row.label}</span>
-              {row.tags.map((t) => t === 'pay' && row.unloaded
-                ? <span key={t} class="tag unloaded" title="Has payloads that are not loaded. Its menu has a command for that.">unloaded</span>
+              {row.tags.map((t) => t === 'pay' && !id
+                ? <button key={t} class={`tag load ${row.unloaded ? 'unloaded' : ''}`} tabIndex={-1} aria-pressed={!row.unloaded}
+                  title={row.unloaded ? 'Has payloads that are not loaded. Click to load them.' : 'Has payloads. Click to unload them.'}
+                  onDblClick={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); void setLoaded(row.path, !!row.unloaded); }}>{row.unloaded ? 'unloaded' : 'pay'}</button>
                 : <span key={t} class="tag" title={TAGS[t]}>{t}</span>)}
             </div>
           ))}
         </div>
-        {rows && !lines.length && <p class="hint">
+        {!lines.length && <p class="hint">
           {rows.layer ? 'This layer doesn’t author any prims.' : 'The stage is empty.'}</p>}
-      </div>
+      </Scroll>
       {menu.value && <ContextMenu x={menu.value.x} y={menu.value.y} close={() => { menu.value = null; }}>
         {row && <>
-          <button disabled={!row.kids} onClick={() => void rows!.expandAll(row.path)}>Expand all below</button>
-          <button disabled={!row.kids} onClick={() => rows!.collapseAll(row.path)}>Collapse all below</button>
+          <button disabled={!row.kids} onClick={() => void rows.expandAll(row.path)}>Expand all below</button>
+          <button disabled={!row.kids} onClick={() => rows.collapseAll(row.path)}>Collapse all below</button>
           <hr />
         </>}
-        <button onClick={() => void rows!.expandAll('/')}>Expand whole hierarchy</button>
-        <button onClick={() => rows!.collapseAll('/')}>Collapse whole hierarchy</button>
+        <button onClick={() => void rows.expandAll('/')}>Expand whole hierarchy</button>
+        <button onClick={() => rows.collapseAll('/')}>Collapse whole hierarchy</button>
         {!row && <><hr /><button onClick={() => startAdding('/')}>Add prim…</button></>}
         {row && <>
           <hr />
@@ -224,6 +229,6 @@ export function PrimTree() {
             ? `Remove from ${layerNames.value.get(id)}` : 'Delete'} <kbd>Del</kbd></button>
         </>}
       </ContextMenu>}
-    </section>
+    </>
   );
 }

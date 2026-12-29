@@ -10,7 +10,7 @@ beforeEach(() => {
   open(usd, ROOT);
   usd.setTarget(ROOT);
 });
-const text = (layer = ROOT) => JSON.parse(usd.layerText(layer, true)).text;
+const text = (layer = ROOT) => usd.layerText(layer);
 const set = (prim, prop, key, type, value, layer = '') => JSON.parse(usd.setMetadata(layer, prim, prop, key, type, value, 0));
 const remove = (prim, prop, key, layer = '') => JSON.parse(usd.removeMetadata(layer, prim, prop, key));
 const find = (list, key) => list.find((m) => m.key === key);
@@ -44,6 +44,14 @@ test('sets entries of dictionaries, of any type, and takes them away', () => {
   assert.doesNotMatch(text(), /customData = \{\s*\}|shotgun/);
   while (JSON.parse(usd.layers()).undo) usd.undo();
   assert.equal(text(), before);
+});
+
+test('shows only entries of customData that the scene has', () => {
+  assert.ok(set('/World/Ball', '', 'customData:a', 'int', '1').ok);
+  assert.ok(set('/World/Ball', 'radius', 'customData:a', 'int', '1').ok);
+  const keys = (list) => list.map((m) => m.key).filter((k) => k.startsWith('customData'));
+  assert.deepEqual(keys(JSON.parse(usd.primInfo('/World/Ball', 1)).metadata), ['customData:a']);
+  assert.deepEqual(keys(JSON.parse(usd.propertyInfo('/World/Ball', 'radius', 1)).metadata), ['customData:a']);
 });
 
 test('tells which layer an entry of a dictionary is from', () => {

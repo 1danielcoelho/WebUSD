@@ -1,9 +1,10 @@
 // Changes to the scene. They live in memory; saving.ts puts them into files.
 import { computed } from '@preact/signals';
-import { change, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, progress, revision, say, selected, selectRow, targetFollows, time, toast } from './app';
+import { change, drafts, focusLayer, inTurn, layer, layerNames, layers, noteRenamed, progress, revision, say, selected, selectRow, setDraft, shortPath, targetFollows, textError, time, toast } from './app';
 import { usd } from './core/client';
 import type { Edit, EditResult, LayerNode } from './core/types';
 import { drawer, log, toggleDrawer } from './log';
+import { explainUsdaError } from './usdaError';
 
 /** The layer that edits go to, whichever layer is being looked at. */
 export const editedLayer = computed(() => layers.value?.target ?? null);
@@ -53,6 +54,8 @@ async function run(e: Edit, gesture = 0): Promise<EditResult> {
   await change(async () => {
     const { stage, ...rest } = await usd.edit(e, gesture);
     result = rest;
+    // Before the text is read again. What was typed in the meantime is still to be applied.
+    if (e.kind === 'text' && rest.ok && drafts.value.get(e.layer)?.text() === e.text) setDraft(e.layer, null);
     if (!stage || (e.kind !== 'addPrim' && e.kind !== 'rename' && e.kind !== 'reparent')) return stage;
     const { prim, spec } = rest;
     if (e.kind !== 'addPrim') noteRenamed(e.prim, (prim ?? spec)!);
@@ -78,7 +81,7 @@ export async function edit(e: Edit): Promise<EditResult> {
   return result;
 }
 /** Edits from places that show by themselves what is wrong. */
-const SHOWS_ERRORS = new Set<Edit['kind']>(['value', 'metadata', 'addProperty', 'addReference', 'targets']);
+const SHOWS_ERRORS = new Set<Edit['kind']>(['bind', 'value', 'metadata', 'addProperty', 'addReference', 'targets', 'text']);
 
 /** "a", "a and b" or "a, b and c". */
 const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
@@ -86,6 +89,11 @@ const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, 
 /** Puts an edit into the console, and tells what one may not expect. */
 function finish(e: Edit, result: EditResult) {
   if (!result.ok) return;
+  if (e.kind === 'text') {
+    if (result.layers?.length) log('info', layers.value!.undo, { from: 'Edit' });
+    else say('The text means the same as before, so nothing has changed.');
+    return;
+  }
   const to = e.kind === 'addProperty' ? ` as ${e.type}${e.text ? `, set to ${e.text.slice(0, 80)}` : ''}`
     : 'text' in e ? ` to ${e.text.length > 80 ? e.text.slice(0, 80) + '…' : e.text || '""'}`
     : e.kind === 'targets' ? ` to ${e.targets.join(', ') || 'nothing'}`
@@ -120,6 +128,18 @@ function explain(e: Edit, { winner, hiddenSamples, hiddenIn, layers: changed }: 
     text: `Changed in ${nameOf(target)}. You are looking at ${nameOf(shown)}, which stays the same.`,
     action: { label: `Show ${nameOf(target)}`, run: () => void focusLayer(target) },
   };
+}
+
+/** Puts the text that was typed into its layer. False if there is something wrong with it. */
+export async function applyText(id: string): Promise<boolean> {
+  const draft = drafts.value.get(id);
+  if (!draft) return true;
+  textError.value = null;
+  const { ok, error = '' } = await edit({ kind: 'text', layer: id, text: draft.text() });
+  if (ok) return true;
+  textError.value = { id, ...explainUsdaError(error, draft.text) };
+  if (layer.value !== id) say(`${shortPath(id)}: ${textError.value.text}`, undefined, 'warning');
+  return false;
 }
 
 let gestures = 0;

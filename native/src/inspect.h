@@ -7,7 +7,6 @@
 std::string stageInfo();
 std::string layers();
 std::string setLayerMuted(const std::string& id, bool muted);
-std::string layerText(const std::string& id, bool full);
 
 // The composed stage, or one layer if an id is given.
 std::string findRows(const std::string& layerId, const std::string& query, int limit);

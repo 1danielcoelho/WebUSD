@@ -588,6 +588,14 @@ check('reload from disk', async (t) => {
 check('console and cameras', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
   await t.ready();
+  // All of the bar opens and closes it.
+  const bar = await (await t.page.$('.console-bar')).boundingBox();
+  for (const x of [20, bar.width / 2, bar.width - 10]) {
+    await t.page.mouse.click(bar.x + x, bar.y + bar.height / 2);
+    await t.page.waitForSelector('.console');
+    await t.page.mouse.click(bar.x + x, bar.y + bar.height / 2);
+    await t.until(() => !document.querySelector('.console'));
+  }
   await t.click('Console', '.bottom nav');
   await t.until(() => /Opened/.test(document.querySelector('.console ol')?.textContent));
   await t.row('/World/Ball');
@@ -718,39 +726,75 @@ check('dragging prims, materials and relationships', async (t) => {
     await t.page.mouse.move(...from);
     await t.page.mouse.down();
     await t.page.mouse.move(from[0] + 8, from[1] + 8, { steps: 3 });
-    await t.page.mouse.move(...await middle(to), { steps: 6 });
+    const [x, y] = await middle(to);
+    await t.page.mouse.move(x, y, { steps: 6 });
+    await t.page.mouse.move(x + 3, y + 1, { steps: 3 });
     await t.page.mouse.up();
     await t.ready();
   };
   const picture = async () => (await (await t.page.$('.canvas')).screenshot()).toString('base64');
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
+  // By hand from the hierarchy, onto the field.
+  const before = await picture();
+  const bound = (path) => t.page.waitForSelector(`[aria-label="material:binding: ${path}"]`);
+  await bound('not set');
+  await t.click('', 'body', '.row[title="/World/Looks"] .fold');
+  await t.page.waitForSelector('.row[title="/World/Looks/Floor"]');
+  await drag('/World/Looks/Floor', '.targets .field');
+  await bound('/World/Looks/Floor');
+  await t.ready();
+  assert.ok(await picture() !== before, 'the material shows');
+  await t.press('z');
+  await bound('not set');
+  await t.ready();
   await drag('/World/Ball', '.row[title="/World/Lights"]');
   await t.page.waitForSelector('.row[title="/World/Lights/Ball"][aria-selected=true]');
   await t.press('z');
   await t.page.waitForSelector('.row[title="/World/Ball"][aria-selected=true]');
   await t.ready();
-
+});
+check('choosing a material', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const picture = async () => (await (await t.page.$('.canvas')).screenshot()).toString('base64');
+  await t.row('/World/Floor');
+  await t.about('Selected prim', 'Floor');
+  const field = '.line:has([data-name="material:binding"]) .field';
+  const bound = async (path) => {
+    await t.page.waitForSelector(`[aria-label="material:binding: ${path}"]`);
+    await t.ready();
+  };
+  await bound('/World/Looks/Floor');
   const before = await picture();
-  const materials = await t.page.$$eval('[aria-label="Material"] option', (all) => all.map((o) => o.value).filter(Boolean));
-  const bound = await t.page.$eval('[aria-label="Material"]', (e) => e.value);
-  const other = materials.find((m) => m !== bound);
-  await t.page.select('[aria-label="Material"]', other);
-  await t.page.waitForFunction((m) => [...document.querySelectorAll('.targets .path-link')].some((l) => l.textContent === m), {}, other);
-  await t.ready();
-  assert.ok(await picture() !== before, 'the other material shows');
-  // The same by hand: out, and in again from the list of prims.
-  await t.page.click('[aria-label="Change material:binding"]');
-  await t.page.waitForSelector('.dialog .now');
-  await t.page.click(`.dialog [aria-label="Take ${other} out"]`);
-  await t.until(() => !document.querySelector('.dialog .now') && !document.querySelector('.targets .path-link'));
-  await t.ready();
-  await t.page.waitForSelector('.dialog .choices button');
-  await t.page.type('.dialog input', other);
-  await t.page.keyboard.press('Enter');
-  await t.page.waitForFunction((m) => [...document.querySelectorAll('.targets .path-link')].some((l) => l.textContent === m), {}, other);
-  await t.ready();
+  // A click on the name lists what there is to choose from, with nothing at all on top.
+  await t.page.click(field);
+  await t.until(() => document.querySelectorAll('.dialog .choices button').length > 3);
+  const choices = await t.text('.dialog .choices button');
+  assert.equal(choices[0], 'none');
+  assert.ok(choices.includes('/World/Tentacle/Looks/Skin'));
+  assert.equal(await t.page.$('.dialog [aria-label^="Take"]'), null);
+  assert.deepEqual(await t.text('.dialog [aria-pressed=true]'), ['/World/Looks/Floor']);
+  await t.click('none', '.dialog');
+  await bound('none');
   assert.equal(await t.page.$('.dialog'), null);
+  assert.ok(await picture() !== before);
+  // That is an opinion of its own, and without it the weaker one is back.
+  await t.page.hover(field);
+  await t.click('', '.line:has([data-name="material:binding"])', '[aria-label^="Remove"]');
+  await bound('/World/Looks/Floor');
+  await t.page.click(field);
+  await t.until(() => document.querySelectorAll('.dialog .choices button').length > 3);
+  await t.click('/World/Tentacle/Looks/Skin', '.dialog');
+  await bound('/World/Tentacle/Looks/Skin');
+  // The arrow goes there, and is right next to the one to remove it.
+  const [go, trash] = await t.page.evaluate(() => {
+    const line = document.querySelector('.line:has([data-name="material:binding"])');
+    return ['.go', '[aria-label^="Remove"]'].map((s) => { const { left, right } = line.querySelector(s).getBoundingClientRect(); return { left, right }; });
+  });
+  assert.ok(trash.left - go.right >= 0 && trash.left - go.right <= 8, JSON.stringify([go, trash]));
+  await t.page.click('.go');
+  await t.about('Selected prim', 'Skin');
 });
 check('playback', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -1101,6 +1145,167 @@ check('payloads, one by one', async (t) => {
   await t.page.keyboard.press('Escape');
   await t.about('Composed scene', 'scene.usda');
   assert.ok(await picture() === whole);
+  // The same with the tag in the hierarchy, and the button next to the references.
+  await t.page.click('.row[title="/World/Tentacle"] .load');
+  await t.page.waitForSelector('.row[title="/World/Tentacle"] .unloaded');
+  await t.ready();
+  await t.row('/World/Tentacle');
+  await t.about('Selected prim', 'Tentacle');
+  await t.click('load payload', '.inspector');
+  await t.until(() => !document.querySelector('.row[title="/World/Tentacle"] .unloaded'));
+  await t.ready();
+  await t.click('unload payload', '.inspector');
+  await t.page.waitForSelector('.row[title="/World/Tentacle"] .unloaded');
+  await t.click('Load all payloads', '.top');
+  await t.until(() => !document.querySelector('.row[title="/World/Tentacle"] .unloaded'));
+});
+check('options for opening a scene', async (t) => {
+  await t.page.goto(URL_);
+  await t.click('Load payloads when opening', '.top', 'label');
+  await t.click('Sample scene');
+  await t.ready();
+  await t.page.waitForSelector('.row[title="/World/Tentacle"] .unloaded');
+  assert.match((await t.text('.bottom .last')).join(), /1 payload is not loaded/);
+  await t.click('Load all payloads', '.top');
+  await t.until(() => !document.querySelector('.unloaded'));
+  await t.ready();
+  // Between two keys, a value changes evenly or not at all.
+  const at = async (time) => {
+    await t.page.$eval('.now', (e, time) => { e.value = time; e.dispatchEvent(new Event('change', { bubbles: true })); }, time);
+    await t.ready();
+    await new Promise((r) => setTimeout(r, 100));
+    return t.page.$$eval('.line:has([data-name^="xformOp:translate"]) input', (all) => all.map((e) => e.value).join());
+  };
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  const key = await at(1), between = await at(1.9);
+  assert.notEqual(between, key);
+  await t.click('Interpolate between keys', '.top', 'label');
+  await t.ready();
+  assert.equal(await at(1.9), key);
+  // Both are remembered.
+  await t.page.goto(URL_);
+  assert.deepEqual(await t.page.$$eval('.top label', (all) => all.filter((l) => /payloads when|Interpolate/.test(l.textContent))
+    .map((l) => l.querySelector('input').checked)), [false, false]);
+});
+check('editing a layer as text', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const { page } = t;
+  const mode = (name) => t.click(name, '.switch');
+  // The whole scene has no text.
+  assert.equal(await page.$eval('.switch button:last-child', (b) => b.disabled), true);
+  await t.layer('scene.usda');
+  await t.until(() => !document.querySelector('.switch button:last-child').disabled);
+  await mode('Text');
+  await page.waitForSelector('.cm-line');
+  // It is below the buttons, and there is no timeline.
+  const [top, bottom, over] = await page.evaluate(() => {
+    const line = document.querySelector('.timeline').getBoundingClientRect();
+    return [document.querySelector('.cm-editor').getBoundingClientRect().top, document.querySelector('.switch').getBoundingClientRect().bottom,
+      !!document.elementFromPoint(line.x + 40, line.y + 20).closest('.layer-text')];
+  });
+  assert.ok(top >= bottom, `${top} ${bottom}`);
+  assert.ok(over);
+  const add = async (text) => {
+    await page.focus('.cm-content');
+    await page.keyboard.down('Control');
+    await page.keyboard.press('End');
+    await page.keyboard.up('Control');
+    await page.keyboard.type(text);
+  };
+  // Nothing happens until it is applied, but it counts as a change.
+  assert.equal(await page.$('.apply'), null);
+  await add('def Cube "Typed" {}');
+  await page.waitForSelector('.apply');
+  await page.waitForSelector('.save');
+  assert.equal(await page.$('.row[title="/Typed"]'), null);
+  // It is still there after looking at something else.
+  await t.layer('layout.usda');
+  await t.until(() => /layout/.test(document.querySelector('.inspector h1').textContent) && !document.querySelector('.apply'));
+  await t.layer('scene.usda');
+  await page.waitForSelector('.apply');
+  await mode('3D');
+  await t.until(() => !document.querySelector('.layer-text'));
+  await page.waitForSelector('.save');
+  await mode('Text');
+  // What is typed after that belongs to the same change.
+  await t.until(() => /Typed/.test(document.querySelector('.cm-content')?.textContent));
+  await add('\ndef Sphere "Later" {}');
+  await t.press('Enter');
+  await page.waitForSelector('.row[title="/Typed"]');
+  await page.waitForSelector('.row[title="/Later"]');
+  await t.until(() => !document.querySelector('.apply'));
+  assert.match((await t.text('.bottom .last')).join(), /Edit the text of scene\.usda/);
+  await t.click('Undo', '.top');
+  await t.until(() => !document.querySelector('.row[title="/Typed"]') && !document.querySelector('.save'));
+  await t.ready();
+  await t.until(() => !/Typed/.test(document.querySelector('.cm-content').textContent));
+  // Mistakes are pointed out, and change nothing.
+  await add('def def "Typed" {}');
+  await t.press('Enter');
+  await t.until(() => /^Line \d+: /.test(document.querySelector('.text-error')?.textContent));
+  assert.equal(await page.$('.row[title="/Typed"]'), null);
+  await t.click('Discard', '.overlay');
+  await t.until(() => !document.querySelector('.apply, .text-error, .save'));
+  assert.doesNotMatch((await t.text('.cm-content')).join(), /Typed/);
+  // Edits from elsewhere show up in the text.
+  await page.keyboard.press('Escape');
+  await t.row('/World');
+  await t.about('Selected prim, in scene.usda', 'World');
+  await t.menu('.row[title="/World"]');
+  await t.click('Deactivate', '.context');
+  await t.until(() => /active = false/.test(document.querySelector('.cm-content').textContent));
+});
+check('saving the text of a layer to disk', async (t) => {
+  await t.page.goto(URL_);
+  await t.folders();
+  await t.click('Open folder');
+  await t.ready();
+  await t.layer('scene.usda');
+  await t.until(() => !document.querySelector('.switch button:last-child').disabled);
+  await t.click('Text', '.switch');
+  await t.page.waitForSelector('.cm-line');
+  await t.page.focus('.cm-content');
+  await t.press('End');
+  await t.page.keyboard.type('def Cube "Typed" {}');
+  await t.page.waitForSelector('.save');
+  // Saving applies it first.
+  await t.press('s');
+  await t.until(() => /USD files on disk/.test(document.querySelector('.dialog')?.textContent));
+  assert.deepEqual(await t.text('.save-list li'), ['scene.usda']);
+  await t.click('Overwrite', '.dialog');
+  await t.until(() => !document.querySelector('.save') && !document.querySelector('.apply'));
+  assert.match(await t.file('scene.usda'), /def Cube "Typed"/);
+  // What cannot be read is not saved, and not dropped without asking either.
+  await t.page.focus('.cm-content');
+  await t.press('End');
+  await t.page.keyboard.type('oops');
+  await t.press('s');
+  await t.page.waitForSelector('.text-error');
+  assert.equal(await t.page.$('.dialog'), null);
+  assert.doesNotMatch(await t.file('scene.usda'), /oops/);
+  await t.click('Open the sample scene', '.top');
+  await t.until(() => /Discard/.test(document.querySelector('.dialog')?.textContent));
+});
+check('explanations of names', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const tip = async (selector, says) => {
+    await t.page.mouse.move(700, 1);
+    await t.until(() => !document.querySelector('.tip'));
+    await t.page.hover(selector);
+    await t.page.waitForSelector('.tip');
+    assert.match((await t.text('.tip')).join(), says);
+  };
+  await tip('[data-name="metersPerUnit"]', /How long one unit is/);
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  await tip('[data-name="radius"]', /radius of the sphere/);
+  await tip('[data-name="material:binding"]', /The material that/);
+  await t.page.mouse.down();
+  await t.until(() => !document.querySelector('.tip'));
+  await t.page.mouse.up();
 });
 check('a package, by upload', async (t) => {
   await t.page.evaluateOnNewDocument(() => { delete window.showOpenFilePicker; });
@@ -1121,9 +1326,12 @@ check('nothing moves by itself', async (t) => {
     }).observe({ type: 'layout-shift', buffered: true });
   });
   await t.page.goto(URL_);
-  const places = () => t.page.evaluate(() => ['.rail', '.tree', '.inspector', '.canvas', '.timeline', '.bottom', '.console-bar', '.line-out']
+  const places = () => t.page.evaluate(() => ['.rail', '.tree-panel', '.inspector', '.canvas', '.timeline', '.bottom', '.console-bar', '.line-out']
     .map((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [s, b.x, b.y, b.width, b.height].join(' '); }));
   const before = await places();
+  // Nothing at all is in there before there is a scene.
+  assert.deepEqual(await t.page.evaluate(() => ['.rail', '.tree-panel', '.inspector', '.timeline', '.line-out']
+    .map((s) => document.querySelector(s)).map((e) => e.textContent + e.querySelectorAll('input, button').length)), Array(5).fill('0'));
   await t.page.evaluate(() => {
     window.sizes = new Set();
     const look = () => { const { width, height } = document.querySelector('.canvas').getBoundingClientRect(); window.sizes.add(`${width} ${height}`); requestAnimationFrame(look); };
@@ -1145,7 +1353,7 @@ check('nothing moves by itself', async (t) => {
     return left() - before;
   }), 0);
   for (const prim of ['/World/Ball', '/World/Floor', '/World/CrateA']) {
-    // The material is there as soon as the rest is.
+    // All sections come at once.
     await t.page.evaluate(() => {
       window.titles = [];
       const watch = () => {
@@ -1160,7 +1368,7 @@ check('nothing moves by itself', async (t) => {
     await new Promise((r) => setTimeout(r, 300));
     const titles = await t.page.evaluate(() => window.titles);
     assert.equal(titles.length, 1, titles.join('\n'));
-    assert.match(titles[0], /Material,Properties/);
+    assert.match(titles[0], /Properties,References,/);
   }
   assert.deepEqual(await places(), before);
   assert.equal(await t.page.evaluate(() => window.sizes.size), 1);
@@ -1171,12 +1379,28 @@ check('scrollbars have a place of their own', async (t) => {
   await t.page.setViewport({ width: 1400, height: 420 });
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
-  const room = () => t.page.$eval('.inspector', (e) => [e.clientWidth, e.scrollHeight > e.clientHeight]);
+  const room = () => t.page.$eval('.inspector .scroll > div', (e) => [e.clientWidth, e.scrollHeight > e.clientHeight]);
   const [narrow, scrolls] = await room();
   await t.page.setViewport({ width: 1400, height: 1400 });
   const [wide, stillScrolls] = await room();
   assert.deepEqual([scrolls, stillScrolls], [true, false]);
   assert.equal(narrow, wide);
+  // The rows go on below the bar, but what is in them ends before it.
+  await t.page.setViewport({ width: 1400, height: 420 });
+  await t.until(() => document.querySelector('.inspector .scrollbar').offsetHeight);
+  const [panel, row, field, bar] = await t.page.evaluate(() => {
+    const at = (s) => document.querySelector(s).getBoundingClientRect();
+    return [at('.inspector'), at('.inspector .prop'), at('.inspector .prop .field'), at('.inspector .scrollbar')].map((r) => [r.left, r.right, r.width]);
+  });
+  assert.ok(Math.abs(panel[1] - row[1]) <= 1 && Math.abs(panel[0] - row[0]) <= 1, `${panel} ${row}`);
+  assert.ok(bar[2] > 0 && field[1] <= bar[0], `${field} ${bar}`);
+  // The bar can be dragged.
+  const from = await t.page.$eval('.inspector .scrollbar', (b) => { const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+  await t.page.mouse.move(...from);
+  await t.page.mouse.down();
+  await t.page.mouse.move(from[0], from[1] + 60, { steps: 4 });
+  await t.page.mouse.up();
+  assert.ok(await t.page.evaluate(() => [...document.querySelectorAll('.inspector *')].some((e) => e.scrollTop > 20)));
 });
 check('menus of layers and properties', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -1204,7 +1428,7 @@ check('menus of layers and properties', async (t) => {
   await layer('scene.usda', 'Send edits here');
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
-  await t.menu('.prop .name[title^="primvars:displayColor"]');
+  await t.menu('.prop .name[data-name^="primvars:displayColor"]');
   assert.deepEqual(await t.text('.context button'), ['Show details', 'Copy name', 'Copy path', 'Copy value',
     'Show scene.usda, which sets it', 'Add metadata…', 'Remove from scene.usda']);
   // A weaker layer has a value for it as well.
@@ -1231,15 +1455,17 @@ check('new properties, metadata and types', async (t) => {
   await t.section('Properties', 'Add');
   await t.page.waitForSelector('.dialog [aria-label="Name"]');
   await fill('Name', 'weight');
+  assert.equal(await t.page.$('.dialog [aria-label="Type"]'), null);
+  await t.click('Other', '.dialog');
   await fill('Type', 'number');
   await t.page.keyboard.press('Enter');
   await t.until(() => /no type called number/.test(document.querySelector('.dialog .error').textContent));
   await t.click('color3f', '.dialog');
   await fill('Value', '(1, 0, 0)');
   await t.page.keyboard.press('Enter');
-  await t.until(() => !document.querySelector('.dialog') && document.querySelector('.prop .name[title^="weight"]'));
+  await t.until(() => !document.querySelector('.dialog') && document.querySelector('.prop .name[data-name="weight"]'));
   // Metadata of the property that was just made.
-  await t.menu('.prop .name[title^="weight"]');
+  await t.menu('.prop .name[data-name="weight"]');
   await t.click('Add metadata', '.context');
   await t.page.waitForSelector('.dialog [aria-label="Name"]');
   await fill('Name', 'unit');
@@ -1247,19 +1473,33 @@ check('new properties, metadata and types', async (t) => {
   await t.page.keyboard.press('Enter');
   await t.until(() => !document.querySelector('.dialog'));
   await t.ready();
-  await t.page.click('.prop .name[title^="weight"]');
-  await t.until(() => /kg/.test(document.querySelector('.details .line:has([title="customData:unit"])')?.textContent));
+  await t.page.click('.prop .name[data-name="weight"]');
+  await t.until(() => /kg/.test(document.querySelector('.details .line:has([data-name="customData:unit"])')?.textContent));
   await t.type('customData:unit', 'lb');
-  await t.until(() => /lb/.test(document.querySelector('.details .line:has([title="customData:unit"])')?.textContent));
-  // On the prim, under any name.
+  await t.until(() => /lb/.test(document.querySelector('.details .line:has([data-name="customData:unit"])')?.textContent));
+  // On the prim, in a group of its own, which opens and closes.
   await t.section('Metadata', 'Add');
   await t.click('Custom', '.context');
   await t.page.waitForSelector('.dialog [aria-label="Name"]');
-  await fill('Name', 'studioTag');
-  await t.click('Next to', '.dialog');
-  await fill('Value', '"hero"');
+  await fill('Name', 'studio:size');
+  await t.click('Other', '.dialog');
+  await fill('Type', 'double3');
+  await fill('Value', '(1, 2, 3)');
   await t.page.keyboard.press('Enter');
-  await t.until(() => document.querySelector('.section .line .name[title="studioTag"]'));
+  await t.page.waitForSelector('[data-name="customData:studio:size"]');
+  await t.ready();
+  const names = () => t.page.$$eval('.line [data-name^="customData"]', (all) => all.filter((e) => !e.closest('.details')).map((e) => e.dataset.name));
+  assert.deepEqual(await names(), ['customData', 'customData:studio', 'customData:studio:size']);
+  // Another one right into that group.
+  await t.click('', '.line:has([data-name="customData:studio"])', '[aria-label^="Add"]');
+  await t.page.waitForSelector('.dialog [aria-label="Name"]');
+  await fill('Name', 'tag');
+  await fill('Value', 'hero');
+  await t.page.keyboard.press('Enter');
+  await t.page.waitForSelector('[data-name="customData:studio:tag"]');
+  await t.ready();
+  await t.click('', '.line:has([data-name="customData:studio"])', '.fold-dict');
+  assert.deepEqual(await names(), ['customData', 'customData:studio']);
   // A prim of a type that USD has no buttons for, and of one that it has never heard of.
   for (const type of ['PhysicsScene', 'StudioThing']) {
     await t.click('', 'body', '[aria-label="Add a prim"]');
@@ -1275,9 +1515,9 @@ check('new properties, metadata and types', async (t) => {
   await t.page.waitForSelector('[aria-label="Show as"]');
   await t.click('Text', '.overlay');
   await t.until(() => /def StudioThing/.test(document.querySelector('.layer-text')?.textContent));
-  const text = (await t.text('.layer-text')).join();
+  const text = (await t.text('.cm-line')).join('\n');
   assert.match(text, /custom color3f weight = \(1, 0, 0\) \(\s+customData = \{\s+string unit = "lb"/);
-  assert.match(text, /studioTag = "hero"/);
+  assert.match(text, /dictionary studio = \{\s+double3 size = \(1, 2, 3\)\s+string tag = "hero"/);
 });
 check('flying, and framing with Ctrl+A', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -1312,6 +1552,27 @@ check('flying, and framing with Ctrl+A', async (t) => {
   await new Promise((r) => setTimeout(r, 200));
   assert.ok(await picture() !== near);
   assert.equal(await t.page.evaluate(() => getSelection().toString()), '');
+  // Letting go of the button somewhere else is no click there.
+  await t.page.evaluate(() => {
+    window.locked = [];
+    document.addEventListener('pointerlockchange', () => window.locked.push(!!document.pointerLockElement));
+    window.menus = 0;
+    addEventListener('contextmenu', (e) => { if (!e.defaultPrevented) ++window.menus; });
+  });
+  const row = await (await t.page.$('.row[title="/World/Ball"]')).boundingBox();
+  await mouse.move(box.x + 40, box.y + 200);
+  await mouse.down({ button: 'right' });
+  await t.page.waitForSelector('.flying');
+  await new Promise((r) => setTimeout(r, 200));
+  await mouse.move(row.x + 60, row.y + 10, { steps: 5 });
+  await mouse.up({ button: 'right' });
+  await t.until(() => !document.querySelector('.flying'));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await t.page.$('.context'), null);
+  assert.equal(await t.page.evaluate(() => window.menus), 0);
+  assert.deepEqual(await t.page.evaluate(() => window.locked), [true, false]);
+  // A click there still is one.
+  await t.menu('.row[title="/World/Ball"]');
 });
 // Chrome runs all of them at once. Firefox lets pages that are not in front wait, so it gets a few windows.
 if (firefox) {

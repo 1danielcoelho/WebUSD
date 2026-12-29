@@ -7,6 +7,7 @@ import { loadPython, runFile, runScript } from '../edits';
 import { pickFiles } from '../files/intake';
 import { clearLog, entries, log } from '../log';
 import { nextIndent } from './indent';
+import { Scroll } from './Scroll';
 
 /** Selects a prim in the composed scene. */
 async function goTo(prim: string) {
@@ -115,7 +116,7 @@ function Prompt() {
     <label class="prompt"><span aria-hidden="true">{'>>>'}</span>
       <textarea ref={box} rows={1} spellcheck={false} autocomplete="off" aria-label="Python" value={text.value}
         disabled={!ready}
-        placeholder={ready ? 'Python, with this scene as stage. help shows what else there is' : 'Open a scene to run Python on it'}
+        placeholder={ready ? 'This is a Python REPL. Use "help" for a list of commands' : ''}
         onInput={(e) => {
           text.value = e.currentTarget.value;
           found.value = null;
@@ -140,7 +141,7 @@ async function askForScript() {
 export function Console() {
   const problems = useSignal(false);
   const filter = useSignal('');
-  const list = useRef<HTMLOListElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   /** Stays at the end as long as the user does not scroll away from it. */
   const atEnd = useRef(true);
   const shown = useComputed(() => {
@@ -167,17 +168,17 @@ export function Console() {
         <button onClick={copy}>Copy</button>
         <button onClick={clearLog}>Clear</button>
       </header>
-      <ol ref={list} onScroll={({ currentTarget: el }) => {
+      <Scroll box={list} class="entries" onScroll={({ currentTarget: el }) => {
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
-      }}>
+      }}><ol>
         {shown.value.map((e) => <li key={e.id} class={e.level}>
           <time>{e.time.toLocaleTimeString()}</time>
           <span class="from">{e.from ?? 'Page'}</span>
           <span class="message">{e.text}{e.prim &&
             <button class="path-link" title="Select this prim" onClick={() => void goTo(e.prim!)}>{e.prim}</button>}</span>
         </li>)}
-        {!shown.value.length && <li class="none">{entries.value.length ? 'Nothing matches.' : 'Nothing so far.'}</li>}
-      </ol>
+        {!shown.value.length && entries.value.length > 0 && <li class="none">Nothing matches.</li>}
+      </ol></Scroll>
       <Prompt />
     </div>
   );

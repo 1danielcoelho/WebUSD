@@ -15,6 +15,7 @@ add_executable(webusd
     src/loading.cpp
     src/edit.cpp
     src/meta.cpp
+    src/text.cpp
     src/place.cpp
     src/transform.cpp
     src/prims.cpp

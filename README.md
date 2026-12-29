@@ -13,6 +13,7 @@ picture is drawn by a small three.js renderer and only approximates usdview.
   layer to see only what that layer says, as a hierarchy or as text. Mute it with
   the eye.
 - Shows each property with the layer its value comes from, and every weaker opinion.
+  Rest the mouse on a name to read what USD's schemas say about it.
 - Draws meshes, basic shapes, curves, points, instances, skinned meshes and blend
   shapes, with UsdPreviewSurface materials, UsdLux lights, cameras and animation.
 
@@ -39,8 +40,12 @@ stronger layer hides an edit, the page says so.
 *Add…* in the property panel adds properties and metadata, also metadata of a property.
 Metadata of your own can have any name and type. It goes into `customData`
 (`customLayerData` for a layer), the place that USD has for it, where every other program
-can read it. A name next to USD's own fields is possible too and stays in the file, but
-USD only gives it to programs that have a plug-in declaring it.
+can read it. A name like `mygroup:size` puts it into a dictionary in there.
+
+*Text*, at the top left of the view, shows a layer as .usda, whatever format its file has.
+The text can be edited. *Apply changes* (Ctrl+Enter) puts it into the layer as one step to
+undo, and until then it counts as an unsaved change. A layer of more than about
+200 million characters is too long to show.
 
 The handles in the 3D view move, rotate and scale the selected prim (W, E, R, and Q for
 none; hold Ctrl for steps). They change the transform ops that the prim has, whatever
@@ -59,8 +64,8 @@ on one goes back or forth to it.
 Nothing is written until you save. In Chrome and Edge, a scene opened from a file or
 folder is then saved in place, each layer in the format it has. The page asks first,
 and warns if a file was changed by something else in the meantime. Elsewhere,
-changed layers are downloaded, several of them as a .zip. USD drops `#` comments from
-the text files it writes.
+changed layers are downloaded, several of them as a .zip. USD drops `#` comments, both
+from the files that it reads and from text that you apply.
 
 *File > Reload from disk* picks up what other programs changed, and keeps the
 selection and the view.
@@ -91,8 +96,9 @@ Python is about 7 MB and is only downloaded once the console is used.
 
 Files are read in pieces, as USD asks for them, so their size on disk hardly matters.
 The scene is there before its payloads are. Those come in while you look around, and show
-up as boxes until then. *Stop* leaves out the rest. *Load payloads* and *Unload payloads*
-in the menu of a prim do that by hand.
+up as boxes until then. *Stop* leaves out the rest. A click on *pay* next to a prim in the
+hierarchy loads or unloads its payloads. With *Options > Load payloads when opening a scene*
+switched off, they all wait for that.
 
 A page can have 4 GB of memory for USD. When that gets tight, or there is more geometry
 than can be drawn, loading stops and says so. Copies of the same thing are drawn together,
@@ -105,6 +111,9 @@ spread over several files, open its folder, or open the file and choose the
 folder when asked. Chrome and Edge remember that folder. Paths from another
 machine, such as `X:/show/Shot/tree.usd`, are found if you opened a folder
 called `Shot`.
+
+*Options > Interpolate between keys* is USD's choice between linear and held
+interpolation. It is not stored in the scene.
 
 `?url=` opens a scene from the web, if its server allows it (CORS).
 
@@ -135,6 +144,7 @@ Chrome, after `npm run build` and with `npm run preview` running, or in Firefox 
 | `native/python/` | What the console adds to Python |
 | `native/split.py` | Splits the core in two, so that Python only comes when it is needed |
 | `src/log.ts` | What the console lists |
+| `src/usdaError.ts` | Makes sense of what USD says about text that it cannot read |
 | `src/ui/`, `src/app.ts` | The interface, and the state and actions behind it |
 | `tools/make_sample.py` | Writes the sample scene |
 

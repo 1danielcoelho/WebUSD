@@ -212,7 +212,10 @@ export class Viewport {
         this.dirty = true;
       },
       pace: () => this.controls.getDistance() / 2,
-      onSpeed: options.onFly,
+      onSpeed: (speed) => {
+        if (speed === null) this.controls.enabled = true;
+        options.onFly(speed);
+      },
     });
     this.gizmo = new Gizmo(this.camera, renderer.domElement, scene, this.root, {
       onGrab: () => this.startDrag(),
@@ -1151,8 +1154,9 @@ export class Viewport {
     canvas.addEventListener('pointerdown', (e) => {
       down = e;
       this.follow = false;
-      // Not looking around while the pointer is on a handle.
-      if (e.button === 0) this.controls.enabled = !this.gizmo.isHovered;
+      // Not looking around while the pointer is on a handle. Flying has the right button for
+      // itself: the mouse is locked by then, and cannot be captured as well.
+      this.controls.enabled = e.button !== 2 && !(e.button === 0 && this.gizmo.isHovered);
     }, { capture: true });
     canvas.addEventListener('pointermove', (e) => {
       if (down && this.through && this.controls.enabled && Math.hypot(e.x - down.x, e.y - down.y) > 4) this.leaveCamera();

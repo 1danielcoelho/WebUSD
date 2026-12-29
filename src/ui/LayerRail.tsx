@@ -2,13 +2,14 @@
 // result; every other one shows a single layer on its own.
 import { computed, signal } from '@preact/signals';
 import {
-  focusLayer, layer, layerColors, layerNames, layers, missing, nextLayer, phase, selectRow, setMuted, shortPath, target,
+  focusLayer, layer, layerColors, layerNames, layers, missing, nextLayer, selectRow, setMuted, shortPath, target,
 } from '../app';
 import type { LayerNode } from '../core/types';
 import { chooseTarget, editedLayer } from '../edits';
 import { Icon } from './icons';
-import { showMenu, Skeleton } from './Popups';
+import { showMenu } from './Popups';
 import { Unsaved } from './Save';
+import { Scroll } from './Scroll';
 
 /**
  * Referenced layers as a tree: each sits below the first layer that names it.
@@ -54,7 +55,6 @@ function openMenu(e: MouseEvent, node?: LayerNode, isRoot = false) {
   const why = node && lockOf(node);
   showMenu(e, <>
     {node && <>
-      <button disabled={node.missing || node.muted} onClick={() => void focusLayer(node.id)}>Show only this layer</button>
       <button disabled={!!why || editedLayer.value === node.id} title={why}
         onClick={() => void chooseTarget(node.id)}>Send edits here</button>
       <button disabled={isRoot || node.missing} title={isRoot ? ROOT_STAYS : undefined}
@@ -128,15 +128,7 @@ function Pencil({ node }: { node: LayerNode }) {
 
 export function LayerRail() {
   const all = layers.value;
-  const composed = (
-    <button class={`tab composed ${nextLayer.value === null && all ? 'active' : ''}`} disabled={!all} onClick={() => show(null)}>
-      <Icon name="stack" />
-      <span class="tab-name">Composed scene</span>
-    </button>
-  );
-  const title = <h2 title="Opinions in a layer win over those in the layers below it">Layer stack <small>strongest on top</small></h2>;
-  if (!all) return <nav class="rail" aria-label="Layers">{composed}{title}
-    {phase.value === 'loading' ? <Skeleton rows={4} /> : <p class="hint">The layers of a scene show up here.</p>}</nav>;
+  if (!all) return <nav class="rail" aria-label="Layers" />;
   const [session, root] = all.stack;
   const shown = new Set<string>();
   const note = (n: LayerNode) => { shown.add(n.id); n.children.forEach(note); };
@@ -145,13 +137,16 @@ export function LayerRail() {
   // Muted layers drop out of the stage, so list them to be able to bring them back.
   const muted = all.mutedIds.filter((id) => !shown.has(id) && !all.others.some((l) => l.id === id));
   return (
-    <nav class="rail" aria-label="Layers" onContextMenu={(e) => openMenu(e)} onClick={(e) => {
+    <nav class="rail" aria-label="Layers"><Scroll onContextMenu={(e) => openMenu(e)} onClick={(e) => {
       // Only the space below the list. The gaps in it are too easy to hit.
-      const { currentTarget: nav, target } = e;
-      if (target === nav && e.clientY > nav.lastElementChild!.getBoundingClientRect().bottom) show(null);
+      const { currentTarget: box, target } = e, list = box.firstElementChild!;
+      if ((target === box || target === list) && e.clientY > list.lastElementChild!.getBoundingClientRect().bottom) show(null);
     }}>
-      {composed}
-      {title}
+      <button class={`tab composed ${nextLayer.value === null ? 'active' : ''}`} onClick={() => show(null)}>
+        <Icon name="stack" />
+        <span class="tab-name">Composed scene</span>
+      </button>
+      <h2 title="Opinions in a layer win over those in the layers below it">Layer stack <small>strongest on top</small></h2>
       <LayerTab key={session.id} node={session} depth={0} />
       <LayerTab key={root.id} node={root} depth={0} isRoot />
 
@@ -167,7 +162,7 @@ export function LayerRail() {
           <small>{whereabouts(id)}</small>
         </div>
       ))}
-    </nav>
+    </Scroll></nav>
   );
 }
 

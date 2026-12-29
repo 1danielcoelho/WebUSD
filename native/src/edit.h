@@ -39,7 +39,8 @@ std::string setVariant(const std::string& layerId, const std::string& prim,
 /// replaces the whole list, whatever weaker layers say.
 std::string setTargets(const std::string& layerId, const std::string& prim, const std::string& name,
                        const std::vector<std::string>& targets);
-/// Binds a composed prim to a material. An empty path takes that away.
+/// Binds a composed prim to a material. With an empty path, it says that there is none,
+/// whatever weaker layers say.
 std::string bindMaterial(const std::string& prim, const std::string& material);
 
 std::string undo();

@@ -2,9 +2,9 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
   camera, cameras, canReload, choice, choose, createViewport, fileName, flying, frustums, giveFolder, grid,
-  hasLights, layer, layers, missing, notice, open, opening, openSample, phase, playing,
-  purposes, reload, sceneLights, selected, setCamera, setFrustums, setGrid, setPurpose, setSceneLights, setTime, shortPath, stage,
-  stepOut, target, targetFollows, time, toast, togglePlay, viewport, working,
+  hasLights, interpolate, layer, layers, loadPayloads, missing, notice, open, opening, openSample, phase, playing,
+  purposes, reload, sceneLights, selected, setAsText, setCamera, setFrustums, setGrid, setInterpolate, setLoaded,
+  setLoadPayloads, setPurpose, setSceneLights, setTime, shortPath, stage, stepOut, target, targetFollows, textShown, time, toast, togglePlay, viewport, working,
 } from '../app';
 import { reading } from '../core/client';
 import { redo, runFile, setTargetFollows, undo } from '../edits';
@@ -19,14 +19,15 @@ import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
 import { LayerRail } from './LayerRail';
-import { LayerText } from './LayerText';
+import { LayerText, TextButtons } from './LayerText';
 import { Dialog, Menu, ShownMenu } from './Popups';
 import { PrimTree } from './PrimTree';
 import { LeaveDialog, SaveDialog } from './Save';
+import { ShownTip } from './Tip';
 import { Tools, toolKey } from './Tools';
 
-const Check = ({ label, value, set }: { label: string; value: boolean; set: (on: boolean) => void }) => (
-  <label class="check"><input type="checkbox" checked={value}
+const Check = ({ label, value, set, title }: { label: string; value: boolean; set: (on: boolean) => void; title?: string }) => (
+  <label class="check" title={title}><input type="checkbox" checked={value}
     onChange={(e) => set(e.currentTarget.checked)} />{label}</label>
 );
 
@@ -64,11 +65,19 @@ function TopBar() {
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
         <button onClick={() => viewport.frame(null)}>Frame everything <kbd>Ctrl A</kbd></button>
         <hr />
+        <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', true)}>Load all payloads</button>
+        <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', false)}>Unload all payloads</button>
+        <hr />
         <Check label="Console" value={drawer.value === 'console'} set={() => toggleDrawer('console')} />
         <Check label="History" value={drawer.value === 'history'} set={() => toggleDrawer('history')} />
       </Menu>
       <Menu label="Options">
         <Check label="Always send edits to the selected layer" value={targetFollows.value} set={setTargetFollows} />
+        <hr />
+        <Check label="Load payloads when opening a scene" value={loadPayloads.value} set={setLoadPayloads}
+          title="Without them, large scenes open quickly, and you load what you need" />
+        <Check label="Interpolate between keys" value={interpolate.value} set={(on) => void setInterpolate(on)}
+          title="Values change linearly from one key to the next. Without this, each is held until the next key." />
       </Menu>
       <Menu label="Help">
         <button onClick={() => { help.value = 'controls'; }}>Controls… <kbd>?</kbd></button>
@@ -203,9 +212,10 @@ function SceneChoice() {
 
 /** Always there, also for scenes in which nothing moves. */
 function Timeline() {
+  if (!stage.value) return <div class="timeline" />;
   const info = stage.value?.hasTime && stage.value.end > stage.value.start ? stage.value : null;
   if (!info) return (
-    <div class="timeline still" title={stage.value ? 'Nothing in this scene is animated' : undefined}>
+    <div class="timeline still" title="Nothing in this scene is animated">
       <button class="icon-button" aria-label="Play" disabled><Icon name="play" /></button>
       <span>–</span><input type="range" aria-label="Time" min={0} max={1} value={0} disabled /><span>–</span>
       <input class="now" type="number" aria-label="Current time" disabled />
@@ -241,7 +251,6 @@ function Splitter({ name }: { name: string }) {
 export function App() {
   const host = useRef<HTMLDivElement>(null);
   const dragging = useSignal(false);
-  const asText = useSignal(false);
 
   // Before the first paint, so that no click can come earlier.
   useLayoutEffect(() => createViewport(host.current!), []);
@@ -282,22 +291,24 @@ export function App() {
         if (!document.querySelector('dialog[open]')) void save();
       }
       // Texts can be selected as a whole.
-      if (mod && key === 'a' && !(e.target as Element).closest('input, textarea, dialog, .console') && !document.querySelector('.layer-text')) {
+      if (mod && key === 'a' && !(e.target as Element).closest('input, textarea, dialog, .console') && !textShown.value) {
         e.preventDefault();
         viewport.frame(null);
       }
       // Fields and dialogs have their own undo.
-      if (mod && (key === 'z' || key === 'y') && !(e.target as Element).closest('input, textarea, dialog')) {
+      if (mod && (key === 'z' || key === 'y') && !(e.target as Element).closest('input, textarea, dialog, .cm-editor')) {
         e.preventDefault();
         if (key === 'y' || e.shiftKey) redo();
         else undo();
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if ((e.target as Element).closest('input, select, textarea, dialog')) return;
+      if ((e.target as Element).closest('input, select, textarea, dialog, .cm-editor')) return;
       const popup = document.querySelector('dialog[open], .menu[open], .context');
       if (e.key === 'Escape' && viewport.cancelDrag()) return;
       if (e.key === 'Escape' && !popup) stepOut();
       else if (e.key === '?') help.value = 'controls';
+      // The rest is about the 3D view.
+      else if (textShown.value && e.key !== 'F2' && e.key !== 'Delete' && e.code !== 'Backquote') return;
       else if (e.key === 'f') viewport.frame(selected.value);
       // The key above Tab, whatever is printed on it.
       else if (e.code === 'Backquote') { e.preventDefault(); toggleDrawer('console'); }
@@ -314,7 +325,7 @@ export function App() {
   return (
     <div class={`app ${ready ? 'ready' : ''}`} aria-busy={working.value > 0} onContextMenu={(e) => {
       // The browser's menu is only of use where there is text.
-      if (!(e.target as Element).closest('input, textarea, dialog, .layer-text, .console')) e.preventDefault();
+      if (!(e.target as Element).closest('input, textarea, dialog, .cm-editor, .console')) e.preventDefault();
     }}>
       <TopBar />
       <LayerRail /><Splitter name="--rail" /><PrimTree /><Splitter name="--tree" />
@@ -323,20 +334,20 @@ export function App() {
         <div class="view">
           <div class="canvas" ref={host} />
           {!empty && <div class="overlay">
-            <div class={`tool-row ${layer.value && asText.value ? 'away' : ''}`}><Tools /></div>
-            {layer.value && <div class="switch" role="group" aria-label="Show as">
-              <button aria-pressed={!asText.value} onClick={() => { asText.value = false; }}>3D</button>
-              <button aria-pressed={asText.value} onClick={() => { asText.value = true; }}>Text</button>
-            </div>}
+            <div class="switch" role="group" aria-label="Show as">
+              <button aria-pressed={!textShown.value} onClick={() => setAsText(false)}>3D</button>
+              <button aria-pressed={textShown.value} disabled={!layer.value} onClick={() => setAsText(true)}
+                title={layer.value ? undefined : 'Only single layers have a text. Pick one on the left.'}>Text</button>
+            </div>
+            {textShown.value ? <TextButtons id={layer.value!} /> : <div class="tool-row"><Tools /></div>}
             <span class="space" />
-            {cameras.value.length > 0 && !(layer.value && asText.value) &&
+            {cameras.value.length > 0 && !textShown.value &&
               <select aria-label="Camera" value={camera.value ?? ''}
                 onChange={(e) => setCamera(e.currentTarget.value || null)}>
                 <option value="">Free camera</option>
                 {cameras.value.map((c) => <option key={c} value={c}>{c.split('/').at(-1)}</option>)}
               </select>}
           </div>}
-          {ready && layer.value && asText.value && <LayerText id={layer.value} />}
           <Welcome />
           <Banner />
           <Opening />
@@ -344,12 +355,14 @@ export function App() {
           <Toast />
         </div>
         <Timeline />
+        {ready && textShown.value && <LayerText id={layer.value!} />}
       </main>
       <Drawer />
       <SceneChoice />
       <AddDialogs />
       <AddDataDialogs />
       <ShownMenu />
+      <ShownTip />
       <Help />
       <SaveDialog />
       <LeaveDialog />

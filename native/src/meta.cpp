@@ -150,6 +150,12 @@ static std::string editMetadata(const std::string& id, const std::string& primPa
             if (!parse(name, *text, &v)) return fail("This is not a valid " + type + ".");
             if (at.layer->GetFieldDictValueByKey(path, field, entry).IsHolding<VtDictionary>())
                 return fail(entry.GetString() + " already has entries of its own.");
+            for (size_t colon = entry.GetString().find(':'); colon != std::string::npos; colon = entry.GetString().find(':', colon + 1)) {
+                const std::string group = entry.GetString().substr(0, colon);
+                const VtValue there = at.layer->GetFieldDictValueByKey(path, field, TfToken(group));
+                if (!there.IsEmpty() && !there.IsHolding<VtDictionary>())
+                    return fail(group + " is a value, so it cannot have entries.");
+            }
         } else if (!isKnown) {
             if (!parseRaw(key, *text, &v))
                 return fail("USD cannot read this. It has to look like in a .usda file: \"text\", 1.5, (1, 2, 3) or { string a = \"b\" }.");

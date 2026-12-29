@@ -21,7 +21,7 @@ function About() {
         <div><dt>OpenUSD</dt><dd>{version.value}, compiled to WebAssembly</dd></div>
         <div><dt>3D view</dt><dd>three.js, an approximation of usdview</dd></div>
         <div><dt>Source</dt><dd><a href="https://github.com/1danielcoelho/WebUSD" target="_blank">GitHub</a></dd></div>
-        <div><dt>Licenses</dt><dd>{['OpenUSD', 'oneTBB', 'Python', 'three', 'preact'].map((name) => (
+        <div><dt>Licenses</dt><dd>{['OpenUSD', 'oneTBB', 'Python', 'three', 'preact', 'CodeMirror'].map((name) => (
           <a key={name} href={`licenses/${name}.txt`} target="_blank">{name}</a>))}</dd></div>
       </dl>
       <form method="dialog"><button class="primary">Close</button></form>
@@ -65,6 +65,11 @@ function Controls() {
           <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
           <Key on={['`']}>Open or close the console</Key>
           <Key on={['?']}>Show this list</Key>
+        </Group>
+        <Group name="Text of a layer">
+          <Key on={['Ctrl Enter']}>Apply the changes to the layer</Key>
+          <Key on={['Ctrl F']}>Find and replace</Key>
+          <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo what you typed</Key>
         </Group>
         <Group name="Console">
           <Key on={['Enter']}>Run what you typed, or go on with a block</Key>

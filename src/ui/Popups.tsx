@@ -95,8 +95,3 @@ export function Dialog({ title, close, wide, children }: {
     </dialog>
   );
 }
-
-/** Stands for rows that are on their way. */
-export const Skeleton = ({ rows }: { rows: number }) => (
-  <div class="skeleton" aria-hidden="true">{Array.from({ length: rows }, (_, i) => <i key={i} style={{ width: `${45 + (i * 37) % 45}%` }} />)}</div>
-);
