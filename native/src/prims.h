@@ -7,9 +7,8 @@
 #include "core.h"
 
 /// Adds a prim below `parent`. If the name is taken, it gets a number.
-/// @param asset a file for it to reference, or "".
 std::string addPrim(const std::string& layerId, const std::string& parent, const std::string& name,
-                    const std::string& type, const std::string& asset);
+                    const std::string& type);
 
 /// Renames or deletes a prim in every layer that it takes for the scene to stay
 /// together, whatever the edit target is. References, relationships and
@@ -23,7 +22,7 @@ std::string deletePrim(const std::string& prim);
 /// Removes what one layer says about a prim, and nothing else.
 std::string removePrim(const std::string& layerId, const std::string& prim);
 
-/// @param list "references" or "payload".
+/// @param list "references", "payload", "inherits" or "specializes". The last two only take a prim.
 /// @param asset a full path, which gets written relative to the layer, or
 /// whatever else USD should look for. "" stands for the layer itself.
 /// @param target the prim in there, or "" for its default prim.

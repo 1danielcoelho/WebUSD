@@ -39,6 +39,14 @@ export const setTarget = (id: string) => inTurn(async () => {
   revision.value++;
 });
 
+/** Makes edits to a prim go into its selected variant, or no longer. */
+export const setVariantTarget = (prim: string, set: string, name: string) => inTurn(async () => {
+  const { error } = await usd.setVariantTarget(prim, set, name);
+  if (error) say(error, undefined, 'warning');
+  layers.value = await usd.layers();
+  revision.value++;
+});
+
 /** Turns on or off that edits go to whichever layer is shown. */
 export function setTargetFollows(on: boolean) {
   targetFollows.value = on;
@@ -49,6 +57,9 @@ export function setTargetFollows(on: boolean) {
 /** Makes edits go to a layer, because the user said so. */
 export const chooseTarget = (id: string) => targetFollows.value ? focusLayer(id) : setTarget(id);
 
+/** Edits that lead to another prim, which gets selected. */
+const MOVES = new Set<Edit['kind']>(['addPrim', 'rename', 'reparent', 'paste', 'duplicate']);
+
 async function run(e: Edit, gesture = 0): Promise<EditResult> {
   let result: EditResult = { ok: false };
   await change(async () => {
@@ -56,9 +67,9 @@ async function run(e: Edit, gesture = 0): Promise<EditResult> {
     result = rest;
     // Before the text is read again. What was typed in the meantime is still to be applied.
     if (e.kind === 'text' && rest.ok && drafts.value.get(e.layer)?.text() === e.text) setDraft(e.layer, null);
-    if (!stage || (e.kind !== 'addPrim' && e.kind !== 'rename' && e.kind !== 'reparent')) return stage;
+    if (!stage || !MOVES.has(e.kind)) return stage;
     const { prim, spec } = rest;
-    if (e.kind !== 'addPrim') noteRenamed(e.prim, (prim ?? spec)!);
+    if (e.kind === 'rename' || e.kind === 'reparent') noteRenamed(e.prim, (prim ?? spec)!);
     return { ...stage, goTo: { prim, spec } };
   });
   return result;
@@ -75,13 +86,18 @@ export async function edit(e: Edit): Promise<EditResult> {
   else if (result.ok && e.kind === 'jump')
     log('info', layers.value!.undo ? `Went to: ${layers.value!.undo}` : 'Went back to the start');
   else finish(e, result);
-  if (result.error && !SHOWS_ERRORS.has(e.kind)) say(result.error, e.kind === 'delete' && !e.layer
-    ? { label: 'Deactivate it instead', run: () => void edit({ kind: 'metadata', layer: null, prim: e.prim, key: 'active', text: 'false' }) }
-    : undefined, 'warning');
+  if (result.error && !SHOWS_ERRORS.has(e.kind)) refuse(e, result.error);
   return result;
 }
+/** Tells why an edit was not made. */
+function refuse(e: Edit, why: string) {
+  say(why, e.kind === 'delete' && !e.layer
+    ? { label: 'Deactivate it instead', run: () => void edit({ kind: 'metadata', layer: null, prim: e.prim, key: 'active', text: 'false' }) }
+    : undefined, 'warning');
+}
 /** Edits from places that show by themselves what is wrong. */
-const SHOWS_ERRORS = new Set<Edit['kind']>(['bind', 'value', 'metadata', 'addProperty', 'addReference', 'targets', 'text']);
+const SHOWS_ERRORS = new Set<Edit['kind']>(['bind', 'value', 'metadata', 'addProperty', 'addReference', 'targets', 'text',
+  'addPrim', 'schema', 'addVariant', 'newSublayer', 'addSublayer', 'sublayerTimes']);
 
 /** "a", "a and b" or "a, b and c". */
 const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
@@ -101,10 +117,11 @@ function finish(e: Edit, result: EditResult) {
   const where = ('layer' in e && e.layer) || layers.value!.target;
   const places = listOf((result.layers ?? [where]).map(nameOf));
   log('info', `${layers.value!.undo}${to}${/^Remove/.test(layers.value!.undo) ? '' : `, in ${places}`}`,
-    { from: 'Edit', prim: result.prim ?? ('layer' in e && !e.layer && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
+    { from: 'Edit', prim: result.prim ?? ('prim' in e && !e.layer && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
   // More than what the user would expect.
-  if (result.layers?.some((l) => l !== layers.value!.target))
+  if ('prim' in e && result.layers?.some((l) => l !== layers.value!.target))
     toast.value = { text: `${e.kind === 'rename' ? 'Renamed' : e.kind === 'delete' ? 'Deleted' : 'Moved'} in ${places}.`, action: { label: 'Undo', run: undo } };
+  if (e.kind === 'newSublayer') toast.value = { text: `Edits go to ${nameOf(e.path)} from now on. It gets a file when you save.` };
   explain(e, result);
 }
 

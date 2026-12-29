@@ -1,4 +1,5 @@
 #include "history.h"
+#include "sublayers.h"
 
 #include "pxr/usd/sdf/abstractData.h"
 #include "pxr/usd/sdf/changeBlock.h"
@@ -279,11 +280,14 @@ void writeHistory(Json& j) {
     std::set<std::string> edited;
     for (const auto* list : {&gDone, &gUndone})
         for (const Step& s : *list)
-            for (const auto& l : s.layers) if (!l->IsAnonymous()) edited.insert(l->GetIdentifier());
+            for (const auto& l : s.layers) if (!l->IsAnonymous() && !isAbandoned(l)) edited.insert(l->GetIdentifier());
+    const std::vector<std::string> without = newLayers();
+    std::set<std::string> unsaved(without.begin(), without.end());
     j.key("unsaved").beginArr();
     for (const std::string& id : edited) {
         const auto saved = gSaved.find(id);
-        if (lastStepIn(id) != (saved == gSaved.end() ? 0 : saved->second)) j.val(id);
+        if (lastStepIn(id) != (saved == gSaved.end() ? 0 : saved->second)) unsaved.insert(id);
     }
+    for (const std::string& id : unsaved) j.val(id);
     j.endArr();
 }

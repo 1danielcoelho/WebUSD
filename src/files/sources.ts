@@ -16,13 +16,16 @@ function below(source: Source, path: string): string[] | null {
   return at > 0 ? parts.slice(at + 1) : null;
 }
 
-/** The file in an opened folder that a path stands for. */
-export async function fileHandle(source: Source, path: string): Promise<FileSystemFileHandle | null> {
+/**
+ * The file in an opened folder that a path stands for.
+ * @param create makes the file, and the folders above it, if they are not there.
+ */
+export async function fileHandle(source: Source, path: string, create = false): Promise<FileSystemFileHandle | null> {
   const parts = source.kind === 'folder' ? below(source, path) : null;
   if (source.kind !== 'folder' || !parts?.length) return null;
   let dir = source.handle;
-  for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p);
-  return dir.getFileHandle(parts.at(-1)!);
+  for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create });
+  return dir.getFileHandle(parts.at(-1)!, { create });
 }
 
 /** @param fresh asks the server again instead of using what the browser kept. */

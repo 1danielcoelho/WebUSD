@@ -6,13 +6,18 @@ import { ancestors, isUnder } from '../core/paths';
 import type { PrimRow } from '../core/types';
 import type { Hierarchy } from '../hierarchy';
 import { edit, editedLayer, placeOf } from '../edits';
-import { dragged, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename } from '../prims';
+import {
+  copy, cut, dragged, duplicate, makeDefault, pasteFromMenu, pasteParent, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename, toggleVisible,
+} from '../prims';
 import { Icon, primIcon } from './icons';
 import { ContextMenu } from './Popups';
 import { Scroll } from './Scroll';
 
 const ROW = 24;
 const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
+
+/** Where a paste goes, in the words of a menu. */
+const nameOf = (parent: string) => parent === '/' ? 'at the top' : `into ${parent.split('/').at(-1)}`;
 
 /** The name of a row while it is being changed. */
 function NameField({ name }: { name: string }) {
@@ -152,7 +157,7 @@ function Tree({ rows }: { rows: Hierarchy }) {
   const place = row && placeOf(id, row.path, selected.value);
   return (
     <>
-      <div class="tree-top"><label class="search">
+      <label class="search">
         <Icon name="search" />
         <input type="search" value={query}
           placeholder={id ? `Find in ${layerNames.value.get(id)}` : 'Find in the composed scene'}
@@ -161,7 +166,6 @@ function Tree({ rows }: { rows: Hierarchy }) {
         {matches && <span class="found" role="status">
           {matches.size ? `${matches.size.toLocaleString()}${rows.moreMatches ? '+' : ''} found` : 'None found'}</span>}
       </label>
-      <button class="icon-button" title="Add a prim" aria-label="Add a prim" onClick={() => startAdding()}><Icon name="plus" /></button></div>
       <Scroll class="tree" box={box} tabIndex={0} role="tree" onKeyDown={onKey}
         onClick={() => void selectRow(null)} onContextMenu={(e) => openMenu(e)}
         {...dropOn('/')} data-over={over.value === '/' || undefined}
@@ -203,31 +207,40 @@ function Tree({ rows }: { rows: Hierarchy }) {
         </div>
         {!lines.length && <p class="hint">
           {rows.layer ? 'This layer doesn’t author any prims.' : 'The stage is empty.'}</p>}
+        <div class="add"><button class="button" aria-label="Add a prim" onClick={(e) => { e.stopPropagation(); startAdding(); }}>Add…</button></div>
       </Scroll>
       {menu.value && <ContextMenu x={menu.value.x} y={menu.value.y} close={() => { menu.value = null; }}>
-        {row && <>
+        {row ? <>
+          <button disabled={!place} onClick={() => startAdding(row.path)}>Add child prim…</button>
+          <hr />
+          <button disabled={!about} onClick={() => void cut()}>Cut <kbd>Ctrl X</kbd></button>
+          <button disabled={!!row.variant} onClick={() => void copy()}>Copy <kbd>Ctrl C</kbd></button>
+          <button disabled={!place} onClick={() => void pasteFromMenu()}>Paste {nameOf(pasteParent())} <kbd>Ctrl V</kbd></button>
+          <button disabled={!about} onClick={duplicate}>Duplicate <kbd>Ctrl D</kbd></button>
+          <button disabled={!about} onClick={startRename}>Rename <kbd>F2</kbd></button>
+          <button disabled={!about} onClick={remove}>{id && id === editedLayer.value
+            ? `Remove from ${layerNames.value.get(id)}` : 'Delete'} <kbd>Del</kbd></button>
+          <hr />
+          <button disabled={!selected.value} onClick={() => void toggleVisible()}>Hide or show <kbd>H</kbd></button>
+          <button disabled={!place} onClick={() => void edit({ kind: 'metadata', ...place!, key: 'active',
+            text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
+          <button disabled={ancestors(row.path).length > 0 || !placeOf(id, '/', '/')} title="The one that others get when they reference this scene"
+            onClick={() => void makeDefault(row.name)}>Make default prim</button>
+          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, true)}>Load payloads</button>
+          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, false)}>Unload payloads</button>
+          <hr />
+          <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
+          <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
+          <hr />
           <button disabled={!row.kids} onClick={() => void rows.expandAll(row.path)}>Expand all below</button>
           <button disabled={!row.kids} onClick={() => rows.collapseAll(row.path)}>Collapse all below</button>
+        </> : <>
+          <button onClick={() => startAdding('/')}>Add prim…</button>
+          <button onClick={() => void pasteFromMenu('/')}>Paste at the top</button>
           <hr />
         </>}
         <button onClick={() => void rows.expandAll('/')}>Expand whole hierarchy</button>
         <button onClick={() => rows.collapseAll('/')}>Collapse whole hierarchy</button>
-        {!row && <><hr /><button onClick={() => startAdding('/')}>Add prim…</button></>}
-        {row && <>
-          <hr />
-          <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
-          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, true)}>Load payloads</button>
-          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, false)}>Unload payloads</button>
-          <hr />
-          <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
-          <hr />
-          <button disabled={!place} onClick={() => startAdding(row.path)}>Add prim below…</button>
-          <button disabled={!about} onClick={startRename}>Rename <kbd>F2</kbd></button>
-          <button disabled={!place} onClick={() => void edit({ kind: 'metadata', ...place!, key: 'active',
-            text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
-          <button disabled={!about} onClick={remove}>{id && id === editedLayer.value
-            ? `Remove from ${layerNames.value.get(id)}` : 'Delete'} <kbd>Del</kbd></button>
-        </>}
       </ContextMenu>}
     </>
   );

@@ -2,27 +2,30 @@ import { signal, useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import {
   camera, cameras, canReload, choice, choose, createViewport, fileName, flying, frustums, giveFolder, grid,
-  hasLights, interpolate, layer, layers, loadPayloads, missing, notice, open, opening, openSample, phase, playing,
-  purposes, reload, sceneLights, selected, setAsText, setCamera, setFrustums, setGrid, setInterpolate, setLoaded,
-  setLoadPayloads, setPurpose, setSceneLights, setTime, shortPath, stage, stepOut, target, targetFollows, textShown, time, toast, togglePlay, viewport, working,
+  hasLights, interpolate, layer, layers, loadPayloads, materialPurpose, missing, notice, open, opening, openSample, phase, playing,
+  purposes, reload, renderContext, renderContexts, sceneLights, selected, setAsText, setCamera, setFrustums, setGrid, setInterpolate, setLoaded,
+  setLoadPayloads, setMaterialView, setPurpose, setSceneLights, setTime, shortPath, stage, stepOut, target, targetFollows, textShown, time, toast, togglePlay, viewport, working,
 } from '../app';
 import { reading } from '../core/client';
 import { redo, runFile, setTargetFollows, undo } from '../edits';
 import * as intake from '../files/intake';
 import { drawer, toggleDrawer } from '../log';
-import { save, unsaved } from '../saving';
-import { remove, startRename } from '../prims';
+import { exportScene, save, unsaved } from '../saving';
+import { copy, cut, duplicate, paste, pasteFromMenu, remove, selectedPrim, startRename, toggleVisible } from '../prims';
 import { AddDialogs } from './AddPrim';
 import { AddDataDialogs } from './AddData';
+import { LayerDialogs } from './AddLayer';
 import { Drawer } from './Drawer';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
 import { LayerRail } from './LayerRail';
 import { LayerText, TextButtons } from './LayerText';
-import { Dialog, Menu, ShownMenu } from './Popups';
+import { Dialog, Menu, ShownMenu, SubMenu } from './Popups';
 import { PrimTree } from './PrimTree';
 import { LeaveDialog, SaveDialog } from './Save';
+import { SchemaDialog } from './SchemaDialog';
+import { counting, StatisticsDialog } from './Statistics';
 import { ShownTip } from './Tip';
 import { Tools, toolKey } from './Tools';
 
@@ -31,15 +34,26 @@ const Check = ({ label, value, set, title }: { label: string; value: boolean; se
     onChange={(e) => set(e.currentTarget.checked)} />{label}</label>
 );
 
+/** One of several choices, of which exactly one is on. */
+const Radio = ({ group, label, on, pick, title }: { group: string; label: string; on: boolean; pick: () => void; title?: string }) => (
+  <label class="check" title={title}><input type="radio" name={group} checked={on} onChange={pick} />{label}</label>
+);
+const MATERIAL_PURPOSES: [string, string, string][] = [
+  ['preview', 'Preview', 'Materials that are bound for previews, where there are any. This is what usdview shows.'],
+  ['full', 'Full', 'Materials that are bound for final renders, where there are any'],
+  ['', 'All purposes', 'Only materials that are bound for all purposes']];
+const CONTEXTS: Record<string, string> = { '': 'Universal', mtlx: 'mtlx (MaterialX)', arnold: 'arnold', ri: 'ri (RenderMan)' };
+
 /** "Set radius" as the end of "Undo: set radius". */
 const step = (label?: string) => label ? `: ${label[0].toLowerCase()}${label.slice(1)}` : '';
 
 function TopBar() {
-  const n = unsaved.value.length;
+  const n = unsaved.value.length, prim = selectedPrim();
   const folder = target.value ? shortPath(target.value.root).slice(0, -fileName.value.length) : '';
   return (
     <header class="top">
       <div class="menus"><Menu label="File">
+        <button onClick={() => void open(intake.newScene)}>New scene…</button>
         <button onClick={() => void open(intake.askForFile)}>Open file… <kbd>Ctrl O</kbd></button>
         <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>
         <button onClick={() => void openSample()}>Open the sample scene</button>
@@ -48,19 +62,39 @@ function TopBar() {
           title={target.value && !canReload.value ? 'This browser cannot read the files again. Open them once more instead.' : undefined}>
           {target.value?.source.kind === 'url' ? 'Reload' : 'Reload from disk'}</button>
         <button disabled={!n} onClick={() => void save()}>Save changed layers… <kbd>Ctrl S</kbd></button>
+        <button disabled={phase.value !== 'ready'} onClick={() => void exportScene()}
+          title="Writes everything into one new file, without layers, references and variants">Export flattened…</button>
       </Menu>
       <Menu label="Edit">
         <button disabled={!layers.value?.undo} onClick={undo}>Undo{step(layers.value?.undo)} <kbd>Ctrl Z</kbd></button>
         <button disabled={!layers.value?.redo} onClick={redo}>Redo{step(layers.value?.redo)} <kbd>Ctrl Y</kbd></button>
+        <hr />
+        <button disabled={!prim} onClick={() => void cut()}>Cut <kbd>Ctrl X</kbd></button>
+        <button disabled={!prim} onClick={() => void copy()}>Copy <kbd>Ctrl C</kbd></button>
+        <button disabled={phase.value !== 'ready'} onClick={() => void pasteFromMenu()}>Paste <kbd>Ctrl V</kbd></button>
+        <button disabled={!prim} onClick={duplicate}>Duplicate <kbd>Ctrl D</kbd></button>
+        <button disabled={!prim} onClick={remove}>Delete <kbd>Del</kbd></button>
       </Menu>
       <Menu label="View">
         <Check label="Grid" value={grid.value} set={setGrid} />
         <Check label="Camera frustums" value={frustums.value} set={setFrustums} />
         <Check label="Lights of the scene" value={sceneLights.value && hasLights.value} set={setSceneLights} />
         <hr />
-        {(['render', 'proxy', 'guide'] as const).map((p) => (
-          <Check key={p} label={`Purpose: ${p}`} value={purposes.value.has(p)}
-            set={(on) => setPurpose(p, on)} />))}
+        <SubMenu label="Geometry purpose" now={[...new Set(['default', ...purposes.value])].join(', ')}>
+          <label class="check" title="What has no purpose is always shown"><input type="checkbox" checked disabled />Default</label>
+          {(['render', 'proxy', 'guide'] as const).map((p) => (
+            <Check key={p} label={p[0].toUpperCase() + p.slice(1)} value={purposes.value.has(p)} set={(on) => setPurpose(p, on)} />))}
+        </SubMenu>
+        <SubMenu label="Material purpose" now={MATERIAL_PURPOSES.find(([p]) => p === materialPurpose.value)?.[1].toLowerCase()}>
+          {MATERIAL_PURPOSES.map(([p, label, title]) => <Radio key={p} group="material-purpose" label={label} title={title}
+            on={materialPurpose.value === p} pick={() => setMaterialView(p, renderContext.value)} />)}
+        </SubMenu>
+        <SubMenu label="Render context" now={renderContext.value || 'universal'}>
+          {['', ...renderContexts.value.filter(Boolean)].map((c) => <Radio key={c} group="render-context" label={CONTEXTS[c] ?? c}
+            title={c ? undefined : 'The surface that materials have for all renderers, or any other if there is none'}
+            on={renderContext.value === c} pick={() => setMaterialView(materialPurpose.value, c)} />)}
+          {!renderContexts.value.some(Boolean) && <p class="hint">No material here has others</p>}
+        </SubMenu>
         <hr />
         <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
         <button onClick={() => viewport.frame(null)}>Frame everything <kbd>Ctrl A</kbd></button>
@@ -68,6 +102,7 @@ function TopBar() {
         <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', true)}>Load all payloads</button>
         <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', false)}>Unload all payloads</button>
         <hr />
+        <button disabled={phase.value !== 'ready'} onClick={() => { counting.value = true; }}>Stage statistics…</button>
         <Check label="Console" value={drawer.value === 'console'} set={() => toggleDrawer('console')} />
         <Check label="History" value={drawer.value === 'history'} set={() => toggleDrawer('history')} />
       </Menu>
@@ -273,6 +308,16 @@ export function App() {
       if (first?.name.endsWith('.py') && phase.value === 'ready') void runFile(first);
       else void open(() => intake.openDrop(e.dataTransfer!));
     });
+    /** Whether keys and the clipboard are about the scene, and not about some text. */
+    const isScene = (e: Event) => phase.value === 'ready' && !textShown.value && !String(getSelection()) &&
+      !(e.target as Element).closest?.('input, select, textarea, dialog, .cm-editor, .console');
+    let pasting = 0;
+    addEventListener('paste', (e) => {
+      if (!isScene(e)) return;
+      clearTimeout(pasting);
+      e.preventDefault();
+      void paste(e.clipboardData?.getData('text/plain'));
+    });
     addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
         e.preventDefault();
@@ -301,6 +346,17 @@ export function App() {
         if (key === 'y' || e.shiftKey) redo();
         else undo();
       }
+      if (mod && !e.shiftKey && 'cxvd'.includes(key) && isScene(e)) {
+        // Not every browser tells about a paste without a field. The event with the clipboard comes at once, if it does.
+        if (key === 'v') pasting = window.setTimeout(() => void paste(), 150);
+        else {
+          e.preventDefault();
+          if (e.repeat) return;
+          if (key === 'c') void copy();
+          else if (key === 'x') void cut();
+          else duplicate();
+        }
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if ((e.target as Element).closest('input, select, textarea, dialog, .cm-editor')) return;
       const popup = document.querySelector('dialog[open], .menu[open], .context');
@@ -310,6 +366,7 @@ export function App() {
       // The rest is about the 3D view.
       else if (textShown.value && e.key !== 'F2' && e.key !== 'Delete' && e.code !== 'Backquote') return;
       else if (e.key === 'f') viewport.frame(selected.value);
+      else if (e.key === 'h') void toggleVisible();
       // The key above Tab, whatever is printed on it.
       else if (e.code === 'Backquote') { e.preventDefault(); toggleDrawer('console'); }
       else if (e.key === 'F2') startRename();
@@ -361,6 +418,9 @@ export function App() {
       <SceneChoice />
       <AddDialogs />
       <AddDataDialogs />
+      <SchemaDialog />
+      <LayerDialogs />
+      <StatisticsDialog />
       <ShownMenu />
       <ShownTip />
       <Help />

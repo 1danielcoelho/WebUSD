@@ -20,28 +20,10 @@
 
 namespace {
 
-std::string badName(const std::string& name) {
-    return SdfPath::IsValidIdentifier(name) ? "" :
-        "“" + name + "” cannot be the name of a prim. Use letters, digits and _, and no digit at the start.";
-}
-
 SdfLayerHandleVector layersOf(const std::vector<std::string>& ids) {
     SdfLayerHandleVector out;
     for (const auto& id : ids) out.push_back(SdfLayer::Find(id));
     return out;
-}
-
-/// `path` relative to the file of a layer, the way that USD resolves it from there.
-std::string relativeTo(const SdfLayerHandle& layer, const std::string& path) {
-    if (path.empty() || path[0] != '/' || layer->IsAnonymous()) return path;
-    const auto from = TfStringSplit(TfGetPathName(layer->GetIdentifier()), "/");
-    const auto to = TfStringSplit(path, "/");
-    size_t same = 0;
-    while (same + 1 < from.size() && same + 1 < to.size() && from[same] == to[same]) ++same;
-    if (same < 2) return path;   // nothing in common but the root
-    std::string out = same + 1 == from.size() ? "./" : "";
-    for (size_t i = same; i + 1 < from.size(); ++i) out += "../";
-    return out + TfStringJoin(std::vector<std::string>(to.begin() + same, to.end()), "/");
 }
 
 template <class Arc>
@@ -77,10 +59,19 @@ bool erase(const SdfLayerHandle& layer, const SdfPath& prim, const TfToken& fiel
 }
 
 bool isPayload(const std::string& list) { return list == "payload"; }
+/// The field of an arc that leads to a prim of the same scene, or an empty token.
+TfToken innerArc(const std::string& list) {
+    return list == "inherits" ? SdfFieldKeys->InheritPaths : list == "specializes" ? SdfFieldKeys->Specializes : TfToken();
+}
+/// What an arc is called in the history.
+std::string nameOf(const std::string& list) {
+    return isPayload(list) ? "a payload" : list == "inherits" ? "an inherit" : list == "specializes" ? "a specialize" : "a reference";
+}
 
 void refer(const SdfLayerHandle& layer, const SdfPath& prim, const std::string& list,
            const std::string& asset, const SdfPath& target) {
     if (!layer->HasSpec(prim)) SdfJustCreatePrimInLayer(layer, prim);
+    if (const TfToken field = innerArc(list); !field.IsEmpty()) return prepend(layer, prim, field, target);
     if (isPayload(list)) prepend(layer, prim, SdfFieldKeys->Payload, SdfPayload(asset, target));
     else prepend(layer, prim, SdfFieldKeys->References, SdfReference(asset, target));
 }
@@ -189,27 +180,14 @@ std::string moveComposed(const UsdPrim& prim, const SdfPath& to, UsdTimeCode tim
 }  // namespace
 
 std::string addPrim(const std::string& id, const std::string& parentPath, const std::string& name,
-                    const std::string& type, const std::string& asset) {
+                    const std::string& type) {
     if (const std::string why = badName(name); !why.empty()) return fail(why);
     // USD takes any type, also those that no schema has.
     if (!type.empty() && !SdfPath::IsValidIdentifier(type))
         return fail("“" + type + "” cannot be a type. Use letters, digits and _, and no digit at the start.");
     const Place at(id, parentPath);
-    if (id.empty() && SdfPath(parentPath).IsAbsoluteRootPath() && !gStage->HasLocalLayer(targetLayer()))
-        return fail("Edits go to " + targetLayer()->GetDisplayName() +
-                    ". The scene only references parts of it, so a prim at its top would not show up.");
-    if (!at) return fail(at.why);
-    if (at.prim && at.prim.IsInstance())
-        return fail(at.prim.GetName().GetString() + " is an instance. All of these share the same prims, so nothing can be added to only one.");
-    const SdfPrimSpecHandle parent = at.layer->GetPrimAtPath(at.path);
-    if (!at.prim && !parent) return fail("The layer has no such prim.");
-
-    auto isTaken = [&](const TfToken& n) {
-        return (at.prim && gStage->GetPrimAtPath(at.prim.GetPath().AppendChild(n))) ||
-               at.layer->HasSpec(at.path.AppendChild(n));
-    };
-    TfToken free(name);
-    for (int n = 1; isTaken(free); ++n) free = TfToken(name + std::to_string(n));
+    if (const std::string why = whyNoChildren(at, id, parentPath); !why.empty()) return fail(why);
+    const TfToken free(freeName(at, name));
 
     Complaints complaints;
     Transaction step("Add " + free.GetString());
@@ -221,9 +199,8 @@ std::string addPrim(const std::string& id, const std::string& parentPath, const 
         if (!gStage->DefinePrim(SdfPath(answer.prim), TfToken(type)))
             return fail(complaints.take("USD could not add a prim here."));
     } else {
-        SdfPrimSpec::New(parent, free, SdfSpecifierDef, type);
+        SdfPrimSpec::New(at.layer->GetPrimAtPath(at.path), free, SdfSpecifierDef, type);
     }
-    if (!asset.empty()) refer(at.layer, path, "references", relativeTo(at.layer, asset), SdfPath());
     if (!at.layer->HasSpec(path)) return fail(complaints.take("USD could not add a prim here."));
     step.commit();
     answer.spec = path.GetString();
@@ -311,16 +288,17 @@ std::string addReference(const std::string& id, const std::string& path, const s
         return fail("“" + target + "” is not the path of a prim. It has to look like /World/Tree.");
     const std::string file = relativeTo(at.layer, asset);
     if (file.empty() && to.IsEmpty()) return fail("Choose a file, or a prim of this layer.");
+    if (!innerArc(list).IsEmpty() && to.IsEmpty()) return fail("This needs the path of a prim, such as /_class_Tree.");
     if (file.empty() || asset == at.layer->GetIdentifier())
         if (at.path.HasPrefix(to.IsEmpty() ? SdfPath("/" + at.layer->GetDefaultPrim().GetString()) : to))
             return fail("A prim cannot reference itself or something above it.");
     Complaints complaints;
-    Transaction step(std::string(isPayload(list) ? "Add a payload to " : "Add a reference to ") + at.path.GetName());
+    Transaction step("Add " + nameOf(list) + " to " + SdfPath(path).GetName());
     refer(at.layer, at.path, list, file, to);
     if (!complaints.mark.IsClean()) return fail(complaints.take(""));
     step.commit();
     Answer answer;
-    answer.value = "@" + file + "@" + (to.IsEmpty() ? "" : "<" + to.GetString() + ">");
+    answer.value = (file.empty() ? "" : "@" + file + "@") + (to.IsEmpty() ? "" : "<" + to.GetString() + ">");
     return done(answer);
 }
 
@@ -328,8 +306,10 @@ std::string removeReference(const std::string& id, const std::string& path, cons
                             const std::string& op, int index) {
     const Place at(id, path);
     if (!at) return fail(at.why);
-    Transaction step(std::string(isPayload(list) ? "Remove a payload from " : "Remove a reference from ") + at.path.GetName());
-    if (!(isPayload(list) ? erase<SdfPayload>(at.layer, at.path, SdfFieldKeys->Payload, op, index)
+    Transaction step("Remove " + nameOf(list) + " from " + SdfPath(path).GetName());
+    const TfToken inner = innerArc(list);
+    if (!(!inner.IsEmpty() ? erase<SdfPath>(at.layer, at.path, inner, op, index)
+          : isPayload(list) ? erase<SdfPayload>(at.layer, at.path, SdfFieldKeys->Payload, op, index)
                           : erase<SdfReference>(at.layer, at.path, SdfFieldKeys->References, op, index)))
         return fail("The layer has no such reference.");
     step.commit();

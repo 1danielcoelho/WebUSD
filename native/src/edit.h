@@ -16,6 +16,9 @@ void setTarget(const std::string& layerId);
 /// Falls back to another edit target if the current one cannot be used any more.
 void checkTarget();
 SdfLayerHandle targetLayer();
+/// Makes edits to a prim, and to those below it, go into one of its variants. Lasts for as
+/// long as that is selected. Without a set, they go to where they would otherwise.
+std::string setVariantTarget(const std::string& prim, const std::string& set, const std::string& name);
 /// Finds out how an edit to a composed prim gets into the target layer. Returns
 /// why it cannot, or "".
 std::string editTargetFor(const UsdPrim& prim, UsdEditTarget* out);
@@ -34,6 +37,11 @@ std::string removeValue(const std::string& layerId, const std::string& prim,
 /// Selects a variant. An empty name removes the selection.
 std::string setVariant(const std::string& layerId, const std::string& prim,
                        const std::string& set, const std::string& name);
+/// Adds an empty variant, along with its set if there is none, and selects it.
+std::string addVariant(const std::string& layerId, const std::string& prim,
+                       const std::string& set, const std::string& name);
+/// Adds a key with the value that an attribute has at that time.
+std::string addKey(const std::string& layerId, const std::string& prim, const std::string& name, double time);
 
 /// Sets where a relationship or the connections of an attribute lead. This
 /// replaces the whole list, whatever weaker layers say.
@@ -41,7 +49,8 @@ std::string setTargets(const std::string& layerId, const std::string& prim, cons
                        const std::vector<std::string>& targets);
 /// Binds a composed prim to a material. With an empty path, it says that there is none,
 /// whatever weaker layers say.
-std::string bindMaterial(const std::string& prim, const std::string& material);
+/// @param purpose "preview", "full", or "" for all that have no binding of their own.
+std::string bindMaterial(const std::string& prim, const std::string& material, const std::string& purpose);
 
 std::string undo();
 std::string redo();
@@ -64,3 +73,7 @@ std::string timeSamples(const std::string& layerId, const std::string& prim, con
 /// path of that file, or "".
 std::string exportLayer(const std::string& layerId);
 void markSaved(const std::string& layerId);
+/// Writes the whole scene to a file in memory, as one layer without references. Returns
+/// the path of that file, or "".
+/// @param ext "usda" or "usdc".
+std::string exportStage(const std::string& ext);

@@ -163,7 +163,7 @@ static std::string editMetadata(const std::string& id, const std::string& primPa
             return fail("This is not a valid " + key + ".");
         }
     }
-    const std::string of = ofStage ? at.layer->GetDisplayName() : prop.empty() ? at.path.GetName() : at.path.GetName() + "." + prop;
+    const std::string of = ofStage ? at.layer->GetDisplayName() : prop.empty() ? at.name : at.name + "." + prop;
     Complaints complaints;
     Transaction step((text ? "Set " : "Remove ") + key + (ofStage ? " of " : " on ") + of, gesture);
     if (text && !ensureSpec(at, prop, path)) return fail(complaints.take("The layer has no such thing."));
@@ -217,7 +217,7 @@ std::string addProperty(const std::string& id, const std::string& primPath, cons
         return fail("“" + name + "” cannot be the name of a property. Use letters, digits and _, with a colon between groups, as in primvars:st.");
     const SdfPath path = at.path.AppendProperty(TfToken(name));
     if (at.prim ? at.prim.HasProperty(TfToken(name)) : at.layer->HasSpec(path))
-        return fail(at.path.GetName() + " already has a property called " + name + ".");
+        return fail(at.name + " already has a property called " + name + ".");
     const bool isRelationship = typeName == "relationship";
     const SdfValueTypeName type = isRelationship ? SdfValueTypeName() : SdfSchema::GetInstance().FindType(typeName);
     if (!isRelationship && !type) return fail("There is no type called " + typeName + ".");
@@ -229,7 +229,7 @@ std::string addProperty(const std::string& id, const std::string& primPath, cons
     const SdfVariability variability = isUniform ? SdfVariabilityUniform : SdfVariabilityVarying;
 
     Complaints complaints;
-    Transaction step("Add " + name + " to " + at.path.GetName());
+    Transaction step("Add " + name + " to " + at.name);
     bool ok;
     if (at.prim) {
         UsdEditContext context(gStage, at.target);

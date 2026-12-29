@@ -52,6 +52,7 @@ function Controls() {
           <Key on={['X']}>Axes of the scene, or of the prim</Key>
           <Key on={['Ctrl']}>While moving things: in steps</Key>
           <Key on={['F']}>Frame the selection</Key>
+          <Key on={['H']}>Hide the selection, or show it again</Key>
           <Key on={['Ctrl A']}>Frame everything</Key>
           <Key on={['Space']}>Play or pause</Key>
         </Group>
@@ -59,8 +60,10 @@ function Controls() {
           <Key on={['Ctrl O']}>Open a file</Key>
           <Key on={['Ctrl S']}>Save the changed layers</Key>
           <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo</Key>
+          <Key on={['Ctrl C', 'Ctrl X', 'Ctrl V']}>Copy, cut and paste a prim with everything below it</Key>
+          <Key on={['Ctrl D']}>Duplicate the prim</Key>
           <Key on={['F2']}>Rename the prim</Key>
-          <Key on={['Drag']}>In the hierarchy: move a prim below another one</Key>
+          <Key on={['Drag']}>In the hierarchy: move a prim below another one. In the layers: change which ones are stronger, or what they belong to</Key>
           <Key on={['Del']}>Delete the prim</Key>
           <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
           <Key on={['`']}>Open or close the console</Key>

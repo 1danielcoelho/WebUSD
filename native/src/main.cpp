@@ -1,4 +1,5 @@
 // The JavaScript interface of the core. The typed wrapper is src/core/worker.ts.
+#include "copy.h"
 #include "edit.h"
 #include "history.h"
 #include "inspect.h"
@@ -7,6 +8,9 @@
 #include "prims.h"
 #include "python.h"
 #include "scene.h"
+#include "schemas.h"
+#include "stats.h"
+#include "sublayers.h"
 #include "text.h"
 #include "transform.h"
 
@@ -98,6 +102,8 @@ void releaseLayers() {
         gSession = SdfLayerRefPtr(gStage->GetSessionLayer());
         gMuted = gStage->GetMutedLayers();
     }
+    // What was not saved is gone.
+    forgetNewLayers();
     gStage.Reset();
     gKept.clear();
 }
@@ -105,6 +111,8 @@ void releaseLayers() {
 void closeStage() {
     releaseLayers();
     forgetEdits();
+    forgetNewLayers();
+    forgetCopy();
     resetLoading();
     forgetPython();
     gSession.Reset();
@@ -290,6 +298,24 @@ EMSCRIPTEN_BINDINGS(webusd) {
     opening("deletePrim", &deletePrim);
     function("setTargets", &targets);
     function("bindMaterial", &bindMaterial);
+    opening("addSublayer", &addSublayer);
+    opening("newSublayer", &newSublayer);
+    opening("removeSublayer", &removeSublayer);
+    opening("moveSublayer", &moveSublayer);
+    opening("setSublayerOffset", &setSublayerOffset);
+    function("copyPrim", &copyPrim);
+    opening("pastePrim", &pastePrim);
+    opening("duplicatePrim", &duplicatePrim);
+    function("copyText", &copyText);
+    function("copyFromText", &copyFromText);
+    function("apiSchemas", &apiSchemas);
+    opening("applySchema", &applySchema);
+    opening("addVariant", &addVariant);
+    function("setVariantTarget", &setVariantTarget);
+    function("addKey", &addKey);
+    function("statistics", &statistics);
+    function("setMaterialView", &setMaterialView);
+    function("exportStage", &exportStage);
     function("materials", &materials);
     function("attributeType", &attributeType);
     opening("jumpTo", &jumpTo);

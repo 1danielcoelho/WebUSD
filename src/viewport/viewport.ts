@@ -440,10 +440,10 @@ export class Viewport {
    * Gets ready to show the scene after a change to the stage. Everything that
    * did not change is kept. The picture stays as it is until the returned
    * function is called, and is complete right after.
-   * @param reread whether textures have to be read again as well.
+   * @param reread whether materials have to be read again, or their textures as well.
    */
   async prepare(scene: Scene, stage: StageInfo, changes: Changes,
-    reread = false): Promise<() => void> {
+    reread?: 'materials' | 'files'): Promise<() => void> {
     const epoch = this.epoch;
     const materials = this.materials!;
     const dirty = (p: string) =>
@@ -454,7 +454,7 @@ export class Viewport {
     const look = (i: SceneItem) =>
       JSON.stringify({ ...i, id: 0, matrix: 0, visible: 0, moves: 0, deforms: 0, camera: 0 });
     const old = new Map(this.entries.map((e) => [keyOf(e.item), e]));
-    const releaseMaterials = materials.forget(dirty, reread);
+    const releaseMaterials = materials.forget(reread ? () => true : dirty, reread === 'files');
 
     const kept = new Set<Entry>();
     const geometries = new Map<string, THREE.BufferGeometry>();
@@ -473,7 +473,7 @@ export class Viewport {
       const was = old.get(keyOf(item));
       if (!was || !isDrawn(was) || kept.has(was) || look(was.item) !== look(item)) return { item };
       if (was.slot && (!isCopy(item) || isMirrored(was.item) !== isMirrored(item))) return { item };
-      if (item.geom && (!geometries.has(item.geom) || item.materials?.some((m) => m && dirty(m)))) return { item };
+      if (item.geom && (!geometries.has(item.geom) || item.materials?.some((m) => m && (reread || dirty(m))))) return { item };
       kept.add(was);
       const moved = item.instancer && (dirty(item.instancer) || dirty(item.path));
       return { item, object: was.object, slot: was.slot, faded: was.faded, material: was.material, copies: moved ? undefined : was.copies };
@@ -525,7 +525,7 @@ export class Viewport {
         this.through = entries.find((e) => e.item.path === through) ?? null;
         if (!this.through) this.options.onLeaveCamera();
       }
-      if (reread) this.domeKey = '';
+      if (reread === 'files') this.domeKey = '';
       this.updateLighting(stage);
       for (const c of copies) this.setCopies(entries[c.id], c);
       this.refresh();

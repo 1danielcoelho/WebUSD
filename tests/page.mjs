@@ -774,7 +774,7 @@ check('choosing a material', async (t) => {
   assert.equal(choices[0], 'none');
   assert.ok(choices.includes('/World/Tentacle/Looks/Skin'));
   assert.equal(await t.page.$('.dialog [aria-label^="Take"]'), null);
-  assert.deepEqual(await t.text('.dialog [aria-pressed=true]'), ['/World/Looks/Floor']);
+  assert.deepEqual(await t.text('.dialog .choices [aria-pressed=true]'), ['/World/Looks/Floor']);
   await t.click('none', '.dialog');
   await bound('none');
   assert.equal(await t.page.$('.dialog'), null);
@@ -873,10 +873,30 @@ check('moving, rotating and scaling by hand', async (t) => {
 check('adding, renaming and deleting prims', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
   await t.ready();
+  const dialog = () => t.page.$eval('.dialog', (d) => ({ name: d.querySelector('[aria-label=Name]').value, parent: d.querySelector('select').value,
+    layer: d.querySelector('.layer-chip').textContent, off: d.querySelector('.primary').disabled, error: d.querySelector('.error').textContent }));
   await t.page.click('[aria-label="Add a prim"]');
+  await t.page.waitForSelector('.dialog');
+  assert.deepEqual(await dialog(), { name: 'Prim', parent: '/World', layer: 'scene.usda', off: true, error: '' });
+  // The name follows the type until there is one that the user typed.
   await t.click('Sphere light', '.dialog');
-  await t.page.waitForSelector('.rename');
+  await t.until(() => document.querySelector('.dialog [aria-label=Name]').value === 'SphereLight' && !document.querySelector('.dialog .primary').disabled);
+  await t.page.$eval('.dialog [aria-label=Name]', (e) => { e.focus(); e.select(); });
+  for (const [name, why] of [['Ball', /already is a Ball/], ['2 b', /no digit at the start/]]) {
+    await t.press('a');
+    await t.page.keyboard.type(name);
+    const now = await dialog();
+    assert.ok(now.off && why.test(now.error), JSON.stringify(now));
+  }
+  await t.click('Cancel', '.dialog');
+  await t.page.click('[aria-label="Add a prim"]');
+  await t.page.waitForSelector('.dialog');
+  await t.click('Sphere light', '.dialog');
+  await t.click('Add', '.dialog .buttons');
+  await t.about('Selected prim', 'SphereLight');
   await t.ready();
+  await t.page.keyboard.press('F2');
+  await t.page.waitForSelector('.rename');
   await t.page.keyboard.type('Lamp');
   await t.page.keyboard.press('Enter');
   await t.about('Selected prim', 'Lamp');
@@ -960,17 +980,16 @@ check('references, up to the file on disk', async (t) => {
   await t.ready();
   await t.until(() => /crate\.usda/.test(document.querySelector('.reference')?.textContent));
   await t.page.waitForSelector('.row[title="/World/Ball"] .fold[aria-hidden=false], .row[title="/World/Ball"] [title="Has payloads"]');
-  // Another prim made from a file goes right next to it.
-  await t.page.click('[aria-label="Add a prim"]');
-  await t.click('From a file', '.dialog');
-  await t.page.waitForSelector('.dialog [aria-label="File"]');
-  await t.page.type('.dialog [aria-label="File"]', 'tentacle.');
+  // Prims of the same scene can be followed as well.
+  await t.row('/World/Floor');
+  await t.about('Selected prim', 'Floor');
+  await t.section('References', 'Add');
+  await t.click('Inherit', '.dialog');
+  await t.page.type('.dialog [aria-label="Target prim"]', 'ball');
   await t.until(() => document.querySelectorAll('.choices button').length === 1);
   await t.page.click('.choices button');
   await t.click('Add to', '.dialog');
-  await t.page.waitForSelector('.rename');
-  await t.page.keyboard.press('Enter');
-  await t.about('Selected prim', 'tentacle');
+  await t.until(() => /inherit/.test(document.querySelector('.line:has(.reference) .name')?.textContent));
   await t.ready();
   await t.press('s');
   await t.page.waitForSelector('.dialog');
@@ -978,7 +997,7 @@ check('references, up to the file on disk', async (t) => {
   await t.until(() => !document.querySelector('.save'));
   const saved = await t.file('scene.usda');
   assert.match(saved, /over "Ball" \(\s*prepend payload = @\.\/assets\/crate\.usda@/);
-  assert.match(saved, /def Xform "tentacle" \(\s*prepend references = @\.\/assets\/tentacle\.usda@/);
+  assert.match(saved, /(over|def Mesh) "Floor" \([^)]*prepend inherits = <\/World\/Ball>/);
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
   await t.page.click('.inspector [aria-label^="Remove this payload"]');
@@ -1074,7 +1093,7 @@ check('saving a binary file to disk that is still being read', async (t) => {
   read(readFileSync(new URL('data/binary.usd', import.meta.url)));
   const all = Array.from({ length: count }, (_, i) => `(${i}, ${i % 7}, 1)`).join(', ');
   for (const name of ['P', 'Q']) {
-    assert.ok(JSON.parse(usd.addPrim('', '/', name, 'Points', '')).ok);
+    assert.ok(JSON.parse(usd.addPrim('', '/', name, 'Points')).ok);
     assert.ok(JSON.parse(usd.setValue('', `/${name}`, 'points', `[${all}]`, NaN, 0)).ok);
   }
   const data = Buffer.from(usd.FS.readFile(usd.exportLayer(file)));
@@ -1429,7 +1448,7 @@ check('menus of layers and properties', async (t) => {
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
   await t.menu('.prop .name[data-name^="primvars:displayColor"]');
-  assert.deepEqual(await t.text('.context button'), ['Show details', 'Copy name', 'Copy path', 'Copy value',
+  assert.deepEqual(await t.text('.context button'), ['Show details', 'Copy name', 'Copy path', 'Add a key at 1', 'Copy value',
     'Show scene.usda, which sets it', 'Add metadata…', 'Remove from scene.usda']);
   // A weaker layer has a value for it as well.
   await t.click('Remove', '.context');
@@ -1504,7 +1523,7 @@ check('new properties, metadata and types', async (t) => {
   for (const type of ['PhysicsScene', 'StudioThing']) {
     await t.click('', 'body', '[aria-label="Add a prim"]');
     await t.page.waitForSelector('.dialog');
-    await fill('Type', type);
+    await fill('Custom type', type);
     await t.page.keyboard.press('Enter');
     await t.about('Selected prim', type);
     await t.ready();
@@ -1512,12 +1531,309 @@ check('new properties, metadata and types', async (t) => {
     await t.row('/World');
   }
   await t.layer('scene.usda');
-  await t.page.waitForSelector('[aria-label="Show as"]');
+  await t.about('Selected prim, in scene.usda', 'World');
   await t.click('Text', '.overlay');
   await t.until(() => /def StudioThing/.test(document.querySelector('.layer-text')?.textContent));
   const text = (await t.text('.cm-line')).join('\n');
   assert.match(text, /custom color3f weight = \(1, 0, 0\) \(\s+customData = \{\s+string unit = "lb"/);
   assert.match(text, /dictionary studio = \{\s+double3 size = \(1, 2, 3\)\s+string tag = "hero"/);
+});
+/** Pastes a text from another program. */
+const pasteText = (t, text) => t.page.evaluate((text) => {
+  // Firefox does not let a page put text into a real one.
+  document.body.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: { getData: () => text } }));
+}, text);
+check('copying, cutting and pasting prims', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const names = () => t.text('.row-name');
+  await t.row('/World/CrateB');
+  await t.about('Selected prim', 'CrateB');
+  await t.press('c');
+  // Next to the original, and the second one next to the first.
+  for (const name of ['CrateB1', 'CrateB2']) {
+    await t.press('v');
+    await t.about('Selected prim', name);
+    await t.ready();
+    await t.page.waitForSelector(`.row[title="/World/${name}"]`);
+  }
+  await t.press('d');
+  await t.about('Selected prim', 'CrateB3');
+  await t.ready();
+  await t.press('x');
+  await t.until(() => !document.querySelector('.row[title="/World/CrateB3"]'));
+  await t.ready();
+  // Into something that is made to hold others.
+  await t.menu('.row[title="/World/Lights"]');
+  await t.click('Paste into Lights', '.context');
+  await t.about('Selected prim', 'CrateB3');
+  await t.page.waitForSelector('.row[title="/World/Lights/CrateB3"][aria-selected=true]');
+  await t.ready();
+  assert.ok((await names()).includes('CrateB2'));
+  // The text of a layer from somewhere else.
+  await t.row('/World/Lights');
+  await pasteText(t, '#usda 1.0\ndef Xform "Found"\n{\n    def Cube "Inside"\n    {\n    }\n}\n');
+  await t.page.waitForSelector('.row[title="/World/Lights/Found"][aria-selected=true]');
+  await t.ready();
+  // Fields keep the keys to themselves.
+  await t.page.focus('.search input');
+  await t.press('d');
+  await t.page.$eval('.search input', (e) => e.blur());
+  // Hiding it changes the picture, and back.
+  await t.row('/World/CrateB1');
+  await t.about('Selected prim', 'CrateB1');
+  const tags = () => t.text('.inspector .sub .tag');
+  await t.page.keyboard.press('h');
+  await t.until(() => [...document.querySelectorAll('.inspector .sub .tag')].some((x) => x.textContent === 'hidden'));
+  await t.ready();
+  await t.page.keyboard.press('h');
+  await t.until(() => ![...document.querySelectorAll('.inspector .sub .tag')].some((x) => x.textContent === 'hidden'));
+  assert.ok((await tags()).includes('component'));
+});
+check('adding, moving and removing layers, up to the disk', async (t) => {
+  await t.page.goto(URL_);
+  await t.folders();
+  await t.click('Open folder');
+  await t.ready();
+  const tabs = () => t.text('.rail .tab-name');
+  await t.page.click('[aria-label="Add a layer"]');
+  await t.page.waitForSelector('.dialog');
+  await t.page.$eval('.dialog [aria-label=Name]', (e) => { e.focus(); e.select(); });
+  await t.page.keyboard.type('layers/layout.usda');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => /already is a file/.test(document.querySelector('.dialog .error').textContent));
+  await t.page.$eval('.dialog [aria-label=Name]', (e) => { e.focus(); e.select(); });
+  await t.page.keyboard.type('fixes/shot');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => !document.querySelector('.dialog'));
+  await t.ready();
+  assert.equal(await t.target(), 'shot.usda');
+  assert.deepEqual((await tabs()).slice(0, 7), ['Composed scene', 'Session layer', 'scene.usda', 'shot.usda', 'lighting.usda', 'animation.usda', 'layout.usda']);
+  await t.row('/World/Ball');
+  await t.type('radius', '0.5');
+  await t.ready();
+  // By hand below another one, which makes it weaker.
+  const tab = (name) => t.page.evaluateHandle((name) => [...document.querySelectorAll('.rail .tab')].find((x) => x.textContent.trim() === name), name);
+  const drag = async (name, to, part) => {
+    const a = await (await tab(name)).boundingBox(), b = await (await tab(to)).boundingBox();
+    await t.page.mouse.move(a.x + 40, a.y + 15);
+    await t.page.mouse.down();
+    await t.page.mouse.move(a.x + 46, a.y + 18, { steps: 3 });
+    await t.page.mouse.move(b.x + 40, b.y + b.height * part, { steps: 6 });
+    await t.page.mouse.move(b.x + 42, b.y + b.height * part, { steps: 2 });
+    await t.page.mouse.up();
+    await t.ready();
+  };
+  await drag('lighting.usda', 'layout.usda', 0.9);
+  assert.deepEqual((await tabs()).slice(3, 7), ['shot.usda', 'animation.usda', 'layout.usda', 'lighting.usda']);
+  await drag('lighting.usda', 'animation.usda', 0.5);
+  assert.deepEqual((await tabs()).slice(3, 7), ['shot.usda', 'animation.usda', 'lighting.usda', 'layout.usda']);
+  await t.press('z');
+  await t.ready();
+  assert.deepEqual((await tabs()).slice(3, 7), ['shot.usda', 'animation.usda', 'layout.usda', 'lighting.usda']);
+  const menu = async (name, command) => {
+    await (await tab(name)).click({ button: 'right' });
+    await t.page.waitForSelector('.context');
+    await t.click(command, '.context');
+  };
+  await menu('layout.usda', 'Remove from scene.usda');
+  await t.until(() => ![...document.querySelectorAll('.rail .tab-name')].some((x) => x.textContent === 'layout.usda'));
+  await t.ready();
+  await menu('scene.usda', 'Add sublayer');
+  await t.click('From a file', '.dialog');
+  await t.page.type('.dialog [aria-label="File"]', 'layout');
+  await t.until(() => document.querySelectorAll('.choices button').length === 1);
+  await t.page.click('.choices button');
+  await t.click('Add', '.dialog .buttons');
+  await t.until(() => !document.querySelector('.dialog'));
+  await t.ready();
+  assert.deepEqual((await tabs()).slice(3, 7), ['layout.usda', 'shot.usda', 'animation.usda', 'lighting.usda']);
+  await menu('animation.usda', 'Offset and scale');
+  await t.page.waitForSelector('.dialog [aria-label=Offset]');
+  await t.page.$eval('.dialog [aria-label=Offset]', (e) => { e.focus(); e.select(); });
+  await t.page.keyboard.type('10');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => [...document.querySelectorAll('.rail .tab')].some((x) => /^animation\.usdatime/.test(x.textContent.trim())));
+  await t.ready();
+  await t.press('s');
+  await t.page.waitForSelector('.dialog');
+  assert.ok((await t.text('.save-list li')).some((l) => /shot\.usda.*A new file/.test(l)));
+  await t.click('Overwrite', '.dialog');
+  await t.until(() => !document.querySelector('.save'));
+  assert.match(await t.file('fixes', 'shot.usda'), /over "Ball"[\s\S]*radius = 0\.5/);
+  assert.match(await t.file('scene.usda'), /subLayers = \[\s*@\.\/layers\/layout\.usda@,\s*@\.\/fixes\/shot\.usda@,\s*@\.\/layers\/animation\.usda@ \(offset = 10\)/);
+  await t.type('radius', '0.6');
+  await t.page.waitForSelector('.save');
+  await t.ready();
+  await t.press('s');
+  await t.until(() => !document.querySelector('.save'));
+  assert.match(await t.file('fixes', 'shot.usda'), /radius = 0\.6/);
+});
+check('schemas and variants', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  await t.section('Metadata', 'Add');
+  await t.click('apiSchemas', '.context');
+  await t.until(() => document.querySelectorAll('.schemas .choices button').length > 20);
+  const applied = () => t.text('.applied .value');
+  await t.page.type('.dialog [aria-label=Schema]', 'collectionapi');
+  await t.until(() => document.querySelectorAll('.schemas .choices button').length === 1);
+  await t.page.click('.schemas .choices button');
+  assert.ok(await t.page.$eval('.dialog .primary', (b) => b.disabled));
+  await t.page.keyboard.type('lights');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => document.querySelectorAll('.applied .value').length === 1);
+  // One that USD has never heard of.
+  await t.page.keyboard.type('StudioAPI');
+  await t.page.keyboard.press('Enter');
+  await t.until(() => document.querySelectorAll('.applied .value').length === 2);
+  assert.deepEqual(await applied(), ['CollectionAPI:lights', 'StudioAPI']);
+  await t.page.click('[aria-label="Remove StudioAPI"]');
+  await t.until(() => document.querySelectorAll('.applied .value').length === 1);
+  await t.click('Close', '.dialog');
+  await t.ready();
+  await t.page.waitForSelector('[aria-label="Edit the applied schemas"]');
+  await t.section('Variants', 'Add');
+  await t.page.type('.dialog [aria-label="Variant set"]', 'size');
+  await t.page.type('.dialog [aria-label="Name"]', 'big');
+  await t.page.keyboard.press('Enter');
+  await t.page.waitForSelector('[aria-label="Variant size"]');
+  await t.ready();
+  // What is changed now goes into the variant, and with another one it is gone.
+  await t.page.click('.pencil-in');
+  await t.page.waitForSelector('.pencil-in[aria-pressed=true]');
+  await t.section('Properties', 'Add');
+  await t.page.type('.dialog [aria-label="Name"]', 'weight');
+  await t.page.type('.dialog [aria-label="Value"]', '7');
+  await t.page.keyboard.press('Enter');
+  await t.page.waitForSelector('.prop .name[data-name="weight"]');
+  await t.ready();
+  await t.page.select('[aria-label="Variant size"]', '');
+  await t.until(() => !document.querySelector('.prop .name[data-name="weight"]'));
+  await t.ready();
+  await t.page.select('[aria-label="Variant size"]', 'big');
+  await t.page.waitForSelector('.prop .name[data-name="weight"]');
+  // A key with the value that there is.
+  await t.menu('.prop .name[data-name="weight"]');
+  await t.click('Add a key at 1', '.context');
+  await t.until(() => /1 keys?/.test(document.querySelector('.prop:has([data-name="weight"]) .tag')?.textContent));
+});
+check('purposes and render contexts of materials', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const surface = (color) => `token outputs:surface.connect = </Look/${color}/S.outputs:surface>
+      def Shader "S" { uniform token info:id = "UsdPreviewSurface"\n color3f inputs:emissiveColor = ${{ Red: '(1, 0, 0)', Green: '(0, 1, 0)' }[color]}\n color3f inputs:diffuseColor = (0, 0, 0)\n token outputs:surface\n }`;
+  await pasteText(t, `#usda 1.0
+def Xform "Look" {
+  def Material "Red" { ${surface('Red')}
+      token outputs:mtlx:surface.connect = </Look/Red/M.outputs:out>
+      def Shader "M" { uniform token info:id = "ND_standard_surface_surfaceshader"\n color3f inputs:emission_color = (0, 0, 1)\n float inputs:emission = 1\n color3f inputs:base_color = (0, 0, 0)\n token outputs:out\n }
+  }
+  def Material "Green" { ${surface('Green')}
+  }
+  def Sphere "Ball" ( prepend apiSchemas = ["MaterialBindingAPI"] ) {
+    double radius = 1
+    rel material:binding = </Look/Red>
+    rel material:binding:full = </Look/Green>
+  }
+}
+`);
+  await t.page.waitForSelector('.row[title="/World/Look"]');
+  await t.ready();
+  await t.page.$eval('.row[title="/World/Look"] .fold', (e) => e.click());
+  await t.row('/World/Look/Ball');
+  await t.about('Selected prim', 'Ball');
+  await t.page.keyboard.press('q');
+  await t.page.keyboard.press('f');
+  await new Promise((r) => setTimeout(r, 500));
+  /** The colour in the middle of the view. */
+  const color = async () => {
+    const box = await (await t.page.$('.canvas')).boundingBox();
+    const shot = await t.page.screenshot({ encoding: 'base64', clip: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), width: 2, height: 2 } });
+    const [r, g, b] = await t.page.evaluate(async (data) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+      const context = new OffscreenCanvas(2, 2).getContext('2d');
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    }, shot);
+    return r > g + 60 && r > b + 60 ? 'red' : g > r + 60 && g > b + 60 ? 'green' : b > r + 60 && b > g + 60 ? 'blue' : `${[r, g, b]}`;
+  };
+  const choose = async (menu, label) => {
+    await t.click('View', '.menus');
+    await t.click(menu, '.menus');
+    await t.page.waitForSelector('.submenu .check');
+    await t.click(label, '.submenu .menu-panel', '.check');
+    await t.ready();
+    await t.page.keyboard.press('Escape');
+    await new Promise((r) => setTimeout(r, 200));
+  };
+  assert.equal(await color(), 'red');
+  await choose('Material purpose', 'Full');
+  assert.equal(await color(), 'green');
+  await choose('Material purpose', 'Preview');
+  await choose('Render context', 'mtlx');
+  assert.equal(await color(), 'blue');
+  await choose('Render context', 'Universal');
+  assert.equal(await color(), 'red');
+  // A binding just for one purpose.
+  await t.page.click('.targets [aria-label="material:binding: /World/Look/Red"]');
+  await t.page.waitForSelector('.dialog');
+  await t.click('Preview', '.dialog');
+  await t.page.type('.dialog [aria-label=Prim]', 'green');
+  await t.until(() => document.querySelectorAll('.dialog .choices button').length === 2);
+  await t.click('/World/Look/Green', '.dialog');
+  await t.page.waitForSelector('.name[data-name="material:binding:preview"]');
+  await t.ready();
+  assert.equal(await color(), 'green');
+});
+check('statistics', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.click('View', '.menus');
+  await t.click('Stage statistics', '.menus');
+  await t.page.waitForSelector('.statistics dl');
+  const numbers = Object.fromEntries(await t.page.$$eval('.statistics dl > div', (all) => all.map((d) => [d.querySelector('dt').textContent, d.querySelector('dd').textContent])));
+  assert.equal(numbers.Meshes, '3');
+  assert.equal(numbers['Copies by point instancers'], '24');
+  await t.page.click('.top-list button');
+  await t.until(() => !document.querySelector('.dialog') && document.querySelector('.inspector .kind')?.textContent === 'Selected prim');
+});
+check('sections stay closed', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const open = () => t.page.$$eval('.inspector .section', (all) => all.filter((s) => s.open).map((s) => s.querySelector('summary').firstChild.nextSibling.textContent));
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  assert.deepEqual(await open(), ['Properties', 'References', 'Variants', 'Metadata', 'Composed from']);
+  await t.click('References', '.inspector', 'summary');
+  await t.page.reload();
+  await t.ready();
+  await t.row('/World/CrateA');
+  await t.about('Selected prim', 'CrateA');
+  assert.deepEqual(await open(), ['Variants', 'Properties', 'Metadata', 'Composed from']);
+});
+check('a new scene, and exporting one', async (t) => {
+  await t.page.goto(URL_);
+  // Firefox asks for no place, and lets one download things.
+  if (!firefox) await t.page.evaluate(() => {
+    window.showSaveFilePicker = async ({ suggestedName }) => (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+  });
+  await t.click('File', '.menus');
+  await t.click('New scene', '.menus');
+  await t.about('Composed scene', 'untitled.usda');
+  await t.ready();
+  await t.page.click('[aria-label="Add a prim"]');
+  await t.page.waitForSelector('.dialog');
+  await t.click('Cube', '.dialog');
+  await t.click('Add', '.dialog .buttons');
+  await t.page.waitForSelector('.row[title="/World/Cube"]');
+  await t.ready();
+  await t.click('Export flattened', '.menus');
+  await t.until(() => /Exported the scene as untitled-flat\.usdc/.test(document.querySelector('.toast')?.textContent));
+  if (!firefox) assert.equal(await t.page.evaluate(async () => (await (await (await (await navigator.storage.getDirectory())
+    .getFileHandle('untitled-flat.usdc')).getFile()).slice(0, 8).text())), 'PXR-USDC');
 });
 check('flying, and framing with Ctrl+A', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -1574,7 +1890,7 @@ check('flying, and framing with Ctrl+A', async (t) => {
   // A click there still is one.
   await t.menu('.row[title="/World/Ball"]');
 });
-// Chrome runs all of them at once. Firefox lets pages that are not in front wait, so it gets a few windows.
+// Firefox lets pages that are not in front wait, so it gets a few windows. Chrome gets many pages, but not so many that all are slow.
 if (firefox) {
   await Promise.all(Array.from({ length: 4 }, async () => {
     const browser = await launch();
@@ -1583,6 +1899,6 @@ if (firefox) {
   }));
 } else {
   const browser = await launch();
-  await Promise.all(checks.map((c) => c(browser)));
+  await Promise.all(Array.from({ length: 12 }, async () => { while (checks.length) await checks.shift()(browser); }));
   await browser.close();
 }

@@ -85,6 +85,14 @@ export const flying = signal<number | null>(null);
 export const targetFollows = signal(localStorage.getItem('targetFollows') === 'true');
 /** Whether opening a scene also loads its payloads. */
 export const loadPayloads = signal(localStorage.getItem('loadPayloads') !== 'false');
+/** Which bindings to follow where a prim has one of its own for a purpose: "preview", "full", or "" for neither. */
+export const materialPurpose = signal(localStorage.getItem('materialPurpose') ?? 'preview');
+/** Which surface of the materials to draw, or "" for the one that is for all renderers. */
+export const renderContext = signal('');
+/** Those that the scene has. */
+export const renderContexts = signal<string[]>([]);
+/** How long it took to open the scene, and to load all of its payloads, in ms. */
+export const timings = signal({ open: 0, payloads: 0 });
 /** Whether values change gradually from one key to the next, or stay until then. */
 export const interpolate = signal(localStorage.getItem('interpolate') !== 'false');
 
@@ -98,10 +106,13 @@ export function createViewport(host: HTMLElement) {
     onDrop: (cancelled) => void gizmo.drop(cancelled),
     onMaterials: ({ missing, unsupported }) => {
       for (const file of missing) logOnce('warning', `Texture not found: ${shortPath(file)}`, { from: '3D view' });
+      // Only the path below the opened folder is known, so this is a guess.
+      if (target.value?.source.kind === 'folder' && /Windows/.test(navigator.userAgent) && [...missing].some((file) => file.length > 150))
+        logOnce('info', 'Files with very long paths may be there after all: Windows does not let browsers read them if the whole path has 260 characters or more. A folder with a shorter path helps.', { from: '3D view' });
       const all = [...unsupported];
       for (const prim of all.slice(0, 10))
-        logOnce('warning', 'Drawn in grey, because it has no UsdPreviewSurface', { from: '3D view', prim });
-      if (all.length > 10) logOnce('warning', 'More materials have no UsdPreviewSurface, and are drawn in grey as well', { from: '3D view' });
+        logOnce('warning', 'Drawn in grey, because it has no surface that can be drawn here', { from: '3D view', prim });
+      if (all.length > 10) logOnce('warning', 'More materials have no surface that can be drawn here, and are grey as well', { from: '3D view' });
     },
     onDressing: (waiting) => { dressing.value = waiting; },
     onFly: (speed) => { flying.value = speed; },
@@ -138,6 +149,9 @@ function reportStage(result: OpenResult, scene?: Scene) {
   for (const file of result.missing) logOnce('warning', `File not found: ${shortPath(file)}`, { from: 'USD' });
   for (const { type, path } of scene?.unsupported ?? [])
     logOnce('warning', `Not drawn: prims of type ${type}`, { from: '3D view', prim: path });
+  if (scene) renderContexts.value = scene.contexts;
+  if (result.ok && result.outOfMemory)
+    complain('This scene needs more than the 4 GB of memory that a web page can have, so parts of it are missing.');
 }
 
 // ---------------------------------------------------------------- layer colours
@@ -242,7 +256,7 @@ export async function reload() {
     textError.value = null;
     say(`Reloaded ${fileName.value}.`);
     return result;
-  }, true);
+  }, 'files');
 }
 
 export const choose = (path: string) => {
@@ -268,6 +282,7 @@ async function load(next: Target) {
   batch(() => {
     phase.value = 'loading';
     opening.value = 'Reading layers';
+    renderContext.value = '';
     reading.value = 0;
     notice.value = toast.value = null;
     playing.value = false;
@@ -289,14 +304,18 @@ async function load(next: Target) {
   viewport.setGhosts(null);
   viewport.select(null);
   await usd.setInterpolation(interpolate.value);
+  await usd.setMaterialView(materialPurpose.value, '');
+  const start = performance.now();
   const result = await usd.open(next.source, next.root, loadPayloads.value);
+  timings.value = { open: performance.now() - start, payloads: 0 };
   if (!result.ok) {
     phase.value = 'empty';
     target.value = null;
     opening.value = '';
     reportStage(result);
-    const why = result.diagnostics.find((d) => d.level !== 'warning')?.text;
-    complain(`${next.root.split('/').at(-1)} could not be opened.${why ? ' ' + why : ''}`);
+    const name = next.root.split('/').at(-1), why = result.diagnostics.find((d) => d.level !== 'warning')?.text;
+    complain(result.outOfMemory ? tooLarge(name!, result.size ?? 0, !!result.text)
+      : `${name} could not be opened.${why ? ' ' + why : ''}`);
     return;
   }
   const info = await usd.stageInfo();
@@ -325,6 +344,13 @@ async function load(next: Target) {
     log('info', `${leftOut(result.leftOut)} Load them from the View menu, or one by one in the hierarchy.`);
   }
   void loadRest(result.left);
+}
+function tooLarge(name: string, size: number, text: boolean) {
+  const much = size > 1e9 ? `${(size / 1e9).toFixed(1)} GB` : `${Math.round(size / 1e6)} MB`;
+  return text && size > 2e8
+    ? `${name} is too large to open here. It is ${much} of text, which USD has to read as a whole, and a web page can have 4 GB of memory at most. ` +
+      `It may open as a .usdc file, of which only the parts in use are read: usdcat ${name} -o ${name.replace(/\.\w+$/, '')}.usdc`
+    : `${name} needs more than the 4 GB of memory that a web page can have. Try it without Options > Load payloads when opening a scene, and then load just what you need.`;
 }
 const leftOut = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'payload is' : 'payloads are'} not loaded.`;
 
@@ -357,6 +383,7 @@ async function loadRest(left = 0) {
       const { done } = loading.value!;
       total = done + loaded.length;
       loading.value = result.left ? { done: total, left: result.left } : null;
+      if (!result.left) timings.value = { ...timings.value, payloads: performance.now() - start };
       if (!result.left) log('info', `Loaded ${total.toLocaleString()} ${total === 1 ? 'payload' : 'payloads'} in ${Math.round((performance.now() - start) / 100) / 10} s.`);
       if (result.left && (memory > MEMORY || viewport.bytes > GEOMETRY || viewport.triangles > TRIANGLES)) await stopLoading(true);
       if (loading.value && performance.now() - looked < 2000) return;
@@ -446,9 +473,10 @@ let changing = false;
  * Changes the stage. The old picture and panels stay until everything is
  * ready for the new ones, and what did not change is never replaced.
  * @param action makes the change. Without a result, there was none.
- * @param reread whether textures may have changed, too.
+ * @param reread what may be different without the stage saying so: how materials look, or
+ * also their textures.
  */
-export const change = (action: () => Promise<Outcome | undefined>, reread = false) => inTurn(async () => {
+export const change = (action: () => Promise<Outcome | undefined>, reread?: 'materials' | 'files') => inTurn(async () => {
   playing.value = false;
   await viewport.hold();
   changing = true;
@@ -650,6 +678,17 @@ export function setSceneLights(on: boolean) {
 export function setPurpose(name: string, on: boolean) {
   viewport.setPurpose(name, on);
   purposes.value = viewport.getPurposes();
+}
+/** Draws other materials: those bound for a purpose, or their surfaces for a render context. */
+export function setMaterialView(purpose: string, context: string) {
+  materialPurpose.value = purpose;
+  renderContext.value = context;
+  localStorage.setItem('materialPurpose', purpose);
+  if (phase.value !== 'ready') return; // opening a scene passes it on
+  void change(async () => {
+    await usd.setMaterialView(purpose, context);
+    return { ok: true, missing: missing.value, diagnostics: [] };
+  }, 'materials');
 }
 export function setGrid(on: boolean) {
   grid.value = on;

@@ -26,7 +26,15 @@ emscripten::val evaluate(double time);
 /// Forgets where things are at the current time, for when USD answers differently than before.
 void forgetTransforms();
 
-/// UsdPreviewSurface inputs of a material as JSON (MaterialInfo in types.ts).
+/// Which bindings and which surfaces of the materials to draw. Not part of a scene, but up
+/// to who looks at it.
+/// @param purpose "preview", "full", or "" for the bindings without a purpose.
+/// @param context a render context such as "mtlx" or "ri", or "" for the surface that is meant
+/// for all renderers. Materials without the one asked for show another one.
+void setMaterialView(const std::string& purpose, const std::string& context);
+TfToken materialPurpose();
+
+/// The inputs of a material as those of a UsdPreviewSurface, as JSON (MaterialInfo in types.ts).
 std::string materialInfo(const std::string& path, double time);
 
 /// Forgets all items. Needed before the stage goes away.

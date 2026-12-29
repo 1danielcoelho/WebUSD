@@ -17,6 +17,10 @@ add_executable(webusd
     src/meta.cpp
     src/text.cpp
     src/place.cpp
+    src/sublayers.cpp
+    src/copy.cpp
+    src/schemas.cpp
+    src/stats.cpp
     src/transform.cpp
     src/prims.cpp
     src/python.cpp

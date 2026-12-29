@@ -1,4 +1,5 @@
-// UsdPreviewSurface as three.js materials.
+// The materials of the scene as three.js materials. The core puts all kinds of them into the
+// words of a UsdPreviewSurface.
 import * as THREE from 'three';
 import { usd } from '../core/client';
 import { unpack } from './pixels';
@@ -64,7 +65,7 @@ function release(m: THREE.Material) {
 export class Materials {
   /** Texture files that could not be read. */
   readonly missing = new Set<string>();
-  /** Materials without a UsdPreviewSurface, drawn in plain grey. */
+  /** Materials whose surface the core cannot translate, drawn in plain grey. */
   readonly unsupported = new Set<string>();
 
   private infos = new Map<string, Promise<MaterialInfo>>();
@@ -162,9 +163,9 @@ export class Materials {
   private async apply(m: THREE.MeshPhysicalMaterial, path: string, uvNames: string[]) {
     let info = this.infos.get(path);
     if (!info) this.infos.set(path, (info = usd.material(path, this.time)));
-    const { shader, inputs, path: prim } = await info;
+    const { drawn, inputs, path: prim } = await info;
     if (this.gone) return;
-    if (shader !== 'UsdPreviewSurface') {
+    if (!drawn) {
       this.unsupported.add(prim);
       m.color.setRGB(0.5, 0.5, 0.5);
       this.changed();

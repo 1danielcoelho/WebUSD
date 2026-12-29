@@ -6,7 +6,7 @@ import { layerNames } from '../app';
 import { usd } from '../core/client';
 import type { Edit } from '../core/types';
 import { edit, editedLayer } from '../edits';
-import { addingMetadata, addingProperty, foldMeta } from '../prims';
+import { addingMetadata, addingProperty, addingVariant, foldMeta } from '../prims';
 import { Dialog } from './Popups';
 
 /** All types that USD knows, once they were asked for. */
@@ -42,8 +42,11 @@ function TypePicker({ types, value, set, hint }: { types: string[]; value: strin
 }
 
 /** A dialog for something that has a name, a type and a value. Stays open for as long as USD does not accept it. */
-function Form({ title, ready, make, close, children }: {
-  title: string; ready: boolean; make: () => Edit; close: () => void; children: ComponentChildren;
+export function Form({ title, accept, ready, make, close, children }: {
+  title: string;
+  /** The label of the button. */
+  accept?: string;
+  ready: boolean; make: () => Edit; close: () => void; children: ComponentChildren;
 }) {
   const error = useSignal('');
   return (
@@ -59,16 +62,16 @@ function Form({ title, ready, make, close, children }: {
         <p class="error" role="alert">{error.value}</p>
         <div class="buttons">
           <button type="button" onClick={close}>Cancel</button>
-          <button class="primary" disabled={!ready}>Add to {layerNames.value.get(editedLayer.value ?? '')}</button>
+          <button class="primary" disabled={!ready}>{accept ?? `Add to ${layerNames.value.get(editedLayer.value ?? '')}`}</button>
         </div>
       </form>
     </Dialog>
   );
 }
-const Setting = ({ name, children }: { name: string; children: ComponentChildren }) => (
+export const Setting = ({ name, children }: { name: string; children: ComponentChildren }) => (
   <div class="setting"><span>{name}</span><div>{children}</div></div>
 );
-const Name = ({ value, set, placeholder }: { value: string; set: (name: string) => void; placeholder: string }) => (
+export const Name = ({ value, set, placeholder }: { value: string; set: (name: string) => void; placeholder: string }) => (
   <Setting name="Name"><input class="field" aria-label="Name" autofocus value={value} placeholder={placeholder} spellcheck={false}
     onInput={(e) => set(e.currentTarget.value)} /></Setting>
 );
@@ -122,7 +125,24 @@ function AddMetadata() {
   );
 }
 
+function AddVariant() {
+  const { on, name: prim, sets } = addingVariant.value!;
+  const set = useSignal(sets[0] ?? ''), name = useSignal('');
+  return (
+    <Form title={`Add a variant to ${prim}`} ready={!!name.value.trim() && !!set.value.trim()} close={() => { addingVariant.value = null; }}
+      make={() => ({ kind: 'addVariant', ...on, set: set.value.trim(), name: name.value.trim() })}>
+      <Setting name="Variant set"><input class="field" list="variant-sets" aria-label="Variant set" autofocus={!sets.length} value={set.value} spellcheck={false}
+        placeholder="What there is to choose, such as color" onInput={(e) => { set.value = e.currentTarget.value; }} />
+        <datalist id="variant-sets">{sets.map((s) => <option key={s} value={s} />)}</datalist></Setting>
+      <Setting name="Name"><input class="field" aria-label="Name" autofocus={!!sets.length} value={name.value} spellcheck={false}
+        placeholder="One of the choices, such as red" onInput={(e) => { name.value = e.currentTarget.value; }} /></Setting>
+      <p class="hint">It starts out empty, and gets selected. To fill it, use the pencil next to it: all edits to {prim} go into the variant then.</p>
+    </Form>
+  );
+}
+
 export const AddDataDialogs = () => <>
   {addingProperty.value && <AddProperty />}
   {addingMetadata.value && <AddMetadata />}
+  {addingVariant.value && <AddVariant />}
 </>;

@@ -5,7 +5,7 @@ import { drafts, focusLayer, inTurn, layer, layers, say, setAsText, shortPath, t
 import { usd } from './core/client';
 import type { SaveInfo } from './core/types';
 import { applyText } from './edits';
-import { allowed } from './files/intake';
+import { allowed, canSaveAs, saveAs, writeTo } from './files/intake';
 import type { Target } from './files/intake';
 import { fileHandle } from './files/sources';
 import { zip } from './files/zip';
@@ -17,6 +17,8 @@ export interface SavePlan {
   layers: (SaveInfo & {
     /** The file on disk is not the one that was opened any more. */
     changedOnDisk: boolean;
+    /** There is no file yet. */
+    isNew: boolean;
   })[];
   error?: string;
 }
@@ -28,8 +30,9 @@ let agreed: Target | null = null;
 /** Whether the files of the scene can be written to. */
 export const canWrite = computed(() => target.value?.source.kind === 'folder' || !!target.value?.file);
 
-const handleOf = (from: Target, id: string) =>
-  from.file && id === from.root ? Promise.resolve(from.file) : fileHandle(from.source, id);
+/** @param create makes the file if there is none. */
+const handleOf = (from: Target, id: string, create = false) =>
+  from.file && id === from.root ? Promise.resolve(from.file) : fileHandle(from.source, id, create);
 
 async function lookAt(ids: string[]): Promise<SavePlan> {
   const from = target.value!;
@@ -38,7 +41,7 @@ async function lookAt(ids: string[]): Promise<SavePlan> {
     layers: await Promise.all(infos.map(async (info) => {
       const file = canWrite.value
         ? await handleOf(from, info.id).then((h) => h?.getFile()).catch(() => undefined) : undefined;
-      return { ...info, changedOnDisk: !!file && info.modified !== undefined && file.lastModified !== info.modified };
+      return { ...info, isNew: canWrite.value && !file, changedOnDisk: !!file && file.lastModified !== info.modified };
     })),
   };
 }
@@ -81,18 +84,11 @@ async function write(from: SavePlan) {
   const done: string[] = [];
   try {
     for (const { id } of from.layers) {
-      const handle = await handleOf(target.value!, id);
-      if (!handle) throw new Error('It is not in the folder you opened.');
+      const handle = await handleOf(target.value!, id, true);
+      if (!handle) throw new Error(target.value!.file ? 'You opened a single file, so the browser cannot write others next to it. Open the folder instead, or download the layers.'
+        : 'It is not in the folder you opened.');
       const data = await usd.exportLayer(id);
-      // The browser writes to a second file and only swaps it in on close.
-      const out = await handle.createWritable();
-      try {
-        await out.write(data);
-        await out.close();
-      } catch (e) {
-        await out.abort().catch(() => {});
-        throw e;
-      }
+      await writeTo(handle, data);
       await usd.markSaved(id, data, (await handle.getFile()).lastModified);
       done.push(id);
     }
@@ -117,13 +113,31 @@ export async function download() {
     const scene = target.value!.root.split('/').at(-1)!.replace(/\.\w+$/, '');
     const [blob, name] = files.length === 1 ? [new Blob([files[0].data]), ids[0].split('/').at(-1)!]
       : [await zip(files), `${scene}-changed-layers.zip`];
-    const url = URL.createObjectURL(blob);
-    Object.assign(document.createElement('a'), { href: url, download: name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    hand(blob, name);
     for (let i = 0; i < ids.length; ++i) await usd.markSaved(ids[i], files[i].data);
     layers.value = await usd.layers();
     say(`Downloaded ${ids.length === 1 ? name : `${ids.length} layers as ${name}`}.`);
   });
+}
+
+/** Writes the whole scene into one new file, without references. */
+export async function exportScene() {
+  const scene = target.value!.root.split('/').at(-1)!.replace(/\.\w+$/, '');
+  const handle = canSaveAs ? await saveAs(`${scene}-flat.usdc`) : null;
+  if (canSaveAs && !handle) return; // changed their mind
+  await inTurn(async () => {
+    const name = handle?.name ?? `${scene}-flat.usdc`;
+    const data = await usd.exportStage(name.endsWith('.usdc') ? 'usdc' : 'usda');
+    if (handle) await writeTo(handle, data);
+    else hand(new Blob([data]), name);
+    say(`Exported the scene as ${name}.`);
+  });
+}
+/** Lets the browser download something. */
+function hand(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 const names = (ids: string[]) =>

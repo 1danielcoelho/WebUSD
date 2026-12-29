@@ -2,6 +2,7 @@
 import { signal, useSignal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { Icon } from './icons';
 
 /** Calls `close` on a click outside of the element and its owner, and on Escape. */
 function useDismiss(ref: { current: HTMLElement | null }, close: () => void, owner?: HTMLElement | null) {
@@ -25,9 +26,25 @@ export function Menu({ label, children }: { label: ComponentChildren; children: 
     <details class="menu" ref={ref}>
       <summary>{label}</summary>
       <div class="menu-panel" onClick={(e) => {
-        if ((e.target as Element).closest('button')) close();
+        if ((e.target as Element).closest('button:not([aria-haspopup])')) close();
       }}>{children}</div>
     </details>
+  );
+}
+
+/** An entry of a menu that opens another menu next to it. @param now what is chosen in there. */
+export function SubMenu({ label, now, children }: { label: string; now?: string; children: ComponentChildren }) {
+  const open = useSignal(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, () => { open.value = false; });
+  return (
+    <div class="submenu" ref={ref} onPointerEnter={() => { open.value = true; }} onPointerLeave={() => { open.value = false; }}
+      onFocusOut={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) open.value = false; }}
+      onKeyDown={(e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { if ((e.target as Element).matches('button')) open.value = e.key === 'ArrowRight'; } }}>
+      <button type="button" aria-haspopup="menu" aria-expanded={open.value} onClick={() => { open.value = true; }}>
+        {label}<small>{now}</small><Icon name="chevron" /></button>
+      {open.value && <div class="menu-panel">{children}</div>}
+    </div>
   );
 }
 

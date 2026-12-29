@@ -15,6 +15,7 @@ struct Place {
     std::string why;          // not empty if this cannot be edited
     SdfLayerHandle layer;
     SdfPath path;             // of the prim, in the layer
+    std::string name;         // of the prim
     UsdPrim prim;
     UsdEditTarget target;
 
@@ -38,6 +39,21 @@ struct Answer {
 };
 std::string done(const Answer& answer = {});
 std::string fail(const std::string& why);
+
+/// Why a prim cannot have this name, or "".
+std::string badName(const std::string& name);
+/// Why nothing can be added below a place, or "". The other two are what it was made from.
+std::string whyNoChildren(const Place& at, const std::string& layerId, const std::string& parentPath);
+/// The name for a new prim below a place: this one, or with another number if it is taken.
+std::string freeName(const Place& at, const std::string& name);
+/// `path` relative to the file of a layer, the way that USD resolves it from there.
+std::string relativeTo(const SdfLayerHandle& layer, const std::string& path);
+
+/// While this exists, edits do not go into the variant that setVariantTarget() chose.
+struct OutsideOfVariant {
+    OutsideOfVariant();
+    ~OutsideOfVariant();
+};
 
 /// Collects what USD complained about while this exists, instead of logging it.
 struct Complaints {

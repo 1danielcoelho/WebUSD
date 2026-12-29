@@ -9,8 +9,12 @@ export interface LayerNode {
   missing?: boolean;
   /** Inside of a .usdz, so it cannot be edited. */
   locked?: boolean;
+  /** How its times are shifted and stretched in the scene. */
   offset?: number;
   scale?: number;
+  /** The part of that which the layer right above it adds. */
+  ownOffset?: number;
+  ownScale?: number;
   children: LayerNode[];
 }
 
@@ -34,6 +38,8 @@ export interface Layers {
   mutedIds: string[];
   /** The layer that edits of composed prims go to. */
   target: string;
+  /** Edits to this prim, and to those below it, go into this variant of it. */
+  inVariant?: { prim: string; set: string; name: string };
   /** What can be undone and redone, or "". */
   undo: string;
   redo: string;
@@ -61,13 +67,30 @@ export type Edit =
   /** Adds an attribute, or a relationship if that is the type. The text is its value, or "". */
   | { kind: 'addProperty'; layer: string | null; prim: string; name: string; type: string; uniform: boolean; text: string }
   | { kind: 'variant'; layer: string | null; prim: string; set: string; name: string }
+  /** Adds an empty variant, along with its set if there is none, and selects it. */
+  | { kind: 'addVariant'; layer: string | null; prim: string; set: string; name: string }
+  /** Adds a key with the value that there is at a time. */
+  | { kind: 'key'; layer: string | null; prim: string; name: string; time: number }
+  /** Applies an API schema, or takes it away. One of many has a name, as in "CollectionAPI:lights". */
+  | { kind: 'schema'; layer: string | null; prim: string; name: string; on: boolean }
   /** Adds a prim below another one, with a number if the name is taken. */
-  | { kind: 'addPrim'; layer: string | null; prim: string; name: string; type: string; asset?: string }
+  | { kind: 'addPrim'; layer: string | null; prim: string; name: string; type: string }
   /** Without a layer, renames it everywhere. With one, only in there. */
   | { kind: 'rename'; layer: string | null; prim: string; name: string }
   /** Moves it below another one. The same goes for this and the next. */
   | { kind: 'reparent'; layer: string | null; prim: string; to: string; time: number }
   | { kind: 'delete'; layer: string | null; prim: string }
+  /** Adds what was copied last below a prim. */
+  | { kind: 'paste'; layer: string | null; prim: string }
+  | { kind: 'duplicate'; layer: string | null; prim: string }
+  /**
+   * These change the list of sublayers of a layer, in which the strongest is 0. The new one
+   * has no file until it is saved.
+   */
+  | { kind: 'newSublayer' | 'addSublayer'; layer: string; index: number; path: string }
+  | { kind: 'removeSublayer'; layer: string; index: number }
+  | { kind: 'moveSublayer'; layer: string; index: number; to: string; at: number }
+  | { kind: 'sublayerTimes'; layer: string; index: number; offset: number; scale: number }
   /** `asset` is a full path, or what USD should look for. `path` is a prim in there. */
   | { kind: 'addReference'; layer: string | null; prim: string; list: ReferenceKind; asset: string; path: string }
   | { kind: 'removeReference'; layer: string | null; prim: string; list: ReferenceKind; op: string; index: number }
@@ -80,7 +103,7 @@ export type Edit =
   /** Sets the whole list of a relationship, or the connections of an attribute. */
   | { kind: 'targets'; layer: string | null; prim: string; name: string; targets: string[] }
   /** Without a material, says that there is none, whatever weaker layers say. */
-  | { kind: 'bind'; layer: null; prim: string; material: string }
+  | { kind: 'bind'; layer: null; prim: string; material: string; purpose: string }
   /** Makes a whole layer say what the text does. */
   | { kind: 'text'; layer: string; text: string }
   | { kind: 'undo' }
@@ -105,7 +128,8 @@ export interface EditResult {
   layers?: string[];
 }
 
-export type ReferenceKind = 'references' | 'payload';
+/** The last two lead to a prim of the same scene. */
+export type ReferenceKind = 'references' | 'payload' | 'inherits' | 'specializes';
 export type TransformTool = 'move' | 'rotate' | 'scale';
 /** Where the tools for a prim go. Matrices are from there to the stage. */
 export interface GizmoInfo {
@@ -122,7 +146,7 @@ export interface GizmoInfo {
 /** What to know about a layer before writing it to its file. */
 export interface SaveInfo {
   id: string;
-  /** When the file was last changed, as of when it was read. */
+  /** When the file was last changed, as of when it was read. Not set if there was none. */
   modified?: number;
 }
 
@@ -337,6 +361,8 @@ export interface SceneItem {
 export interface Scene {
   items: SceneItem[];
   unsupported: { path: string; type: string }[];
+  /** The render contexts that its materials have a surface for, such as "mtlx". */
+  contexts: string[];
 }
 
 export interface Geometry {
@@ -387,8 +413,60 @@ export interface TextureInput {
 }
 export interface MaterialInfo {
   path: string;
+  /** What the material really uses. The inputs are always in the words of a UsdPreviewSurface. */
   shader: string;
+  /** Whether that is one that can be drawn. */
+  drawn: boolean;
   inputs: Record<string, { value?: number | Vec3; texture?: TextureInput; primvar?: string }>;
+}
+
+/** The API schemas of a prim. */
+export interface Schemas {
+  applied: string[];
+  /** Those that come with its type. */
+  builtIn: string[];
+  /** @property many whether it can be applied many times, each with a name.
+   *  @property only the types of prims that it is for, if this is none of them. */
+  known: { name: string; many?: boolean; only?: string[] }[];
+}
+
+/** How many things there are up to each limit, and then how many are above the last one. */
+export interface Histogram { limits: number[]; counts: number[] }
+/** What a scene is made of. */
+export interface Statistics {
+  /** All prims, with those inside of instances. */
+  prims: number;
+  instanceable: number;
+  instances: number;
+  /** Prims inside of instances. */
+  proxies: number;
+  prototypes: number;
+  inactive: number;
+  unloaded: number;
+  meshes: number;
+  skinnedMeshes: number;
+  /** Of all meshes, but without point instancers. */
+  faces: number;
+  materials: number;
+  lights: number;
+  pointInstancers: number;
+  /** How many copies the point instancers make. */
+  points: number;
+  /** Whether a point instancer draws others. */
+  nested: boolean;
+  /** Render contexts of the materials. "" stands for all renderers. */
+  contexts: string[];
+  types: { type: string; count: number }[];
+  meshSizes: Histogram;
+  skinnedSizes: Histogram;
+  /** Copies by the faces of their prototype. */
+  instancedSizes: Histogram;
+  depths: Histogram;
+  /** The meshes with the most faces, and the point instancers with the most copies. */
+  largest: { path: string; count: number }[];
+  most: { path: string; count: number }[];
+  /** How long it took to count. */
+  ms: number;
 }
 
 export interface Diagnostic { level: 'warning' | 'error' | 'fatal'; text: string }
@@ -404,6 +482,8 @@ export interface OpenResult {
   /** USD files that the scene names but that could not be found. */
   missing: string[];
   diagnostics: Diagnostic[];
+  /** Set if not everything fit into memory. */
+  outOfMemory?: boolean;
   /** How many payloads are still to be loaded. See loadMore() in worker.ts. */
   left?: number;
   /** How many were left out, because the user wants it that way. */

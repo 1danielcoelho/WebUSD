@@ -29,19 +29,19 @@ const undoes = (before) => {
 
 test('adds prims to the edit target, with a free name', () => {
   const before = all();
-  assert.deepEqual(add('', '/World', 'Cube', 'Cube', ''), { ok: true, prim: '/World/Cube', spec: '/World/Cube' });
-  assert.equal(add('', '/World', 'Cube', 'Cube', '').prim, '/World/Cube1');
+  assert.deepEqual(add('', '/World', 'Cube', 'Cube'), { ok: true, prim: '/World/Cube', spec: '/World/Cube' });
+  assert.equal(add('', '/World', 'Cube', 'Cube').prim, '/World/Cube1');
   assert.equal(prim('/World/Cube1').type, 'Cube');
   assert.match(text(ROOT), /def Cube "Cube1"/);
   usd.undo();
   undoes(before);
   // One that another layer has is taken as well.
-  assert.equal(add('', '/World', 'Ball', 'Xform', '').prim, '/World/Ball1');
+  assert.equal(add('', '/World', 'Ball', 'Xform').prim, '/World/Ball1');
   undoes(before);
-  assert.equal(add('', '/', 'Other', '', '').prim, '/Other');
+  assert.equal(add('', '/', 'Other', '').prim, '/Other');
   undoes(before);
-  assert.match(add('', '/World', '2 cubes', 'Cube', '').error, /cannot be the name/);
-  assert.match(add('', '/World/Nothing', 'A', 'Cube', '').error, /no such prim/);
+  assert.match(add('', '/World', '2 cubes', 'Cube').error, /cannot be the name/);
+  assert.match(add('', '/World/Nothing', 'A', 'Cube').error, /no such prim/);
 });
 
 test('adds prims to a layer, and inside of variants', () => {
@@ -49,7 +49,7 @@ test('adds prims to a layer, and inside of variants', () => {
   assert.equal(add(LAYOUT, '/World', 'Tree', 'Xform', '').spec, '/World/Tree');
   assert.match(text(LAYOUT), /def Xform "Tree"/);
   undoes(before);
-  assert.equal(add(CRATE, '/Crate{finish=wood}', 'Nail', 'Cone', '').spec, '/Crate{finish=wood}Nail');
+  assert.equal(add(CRATE, '/Crate{finish=wood}', 'Nail', 'Cone').spec, '/Crate{finish=wood}Nail');
   assert.equal(prim('/World/CrateA/Nail').type, 'Cone');
   undoes(before);
 });
@@ -57,20 +57,20 @@ test('adds prims to a layer, and inside of variants', () => {
 test('adds prims through a reference', () => {
   const before = all();
   usd.setTarget(CRATE);
-  const at = add('', '/World/CrateA', 'Lid', 'Cube', '');
+  const at = add('', '/World/CrateA', 'Lid', 'Cube');
   assert.deepEqual(at, { ok: true, prim: '/World/CrateA/Lid', spec: '/Crate/Lid' });
   assert.equal(prim('/World/CrateB/Lid').type, 'Cube');
-  assert.match(add('', '/', 'A', 'Cube', '').error, /top would not show up/);
+  assert.match(add('', '/', 'A', 'Cube').error, /top would not show up/);
   usd.setTarget(ROOT);
   undoes(before);
 });
 
-test('adds a prim with a reference to a file', () => {
+test('names a file from where the layer is that refers to it', () => {
   const before = all();
   usd.setTarget(LAYOUT);
-  assert.equal(add('', '/World', 'crate', 'Xform', CRATE).prim, '/World/crate');
-  assert.match(text(LAYOUT), /def Xform "crate" \(\s*prepend references = @\.\.\/assets\/crate\.usda@\s*\)/);
-  assert.ok(kids('/World/crate').length);
+  assert.ok(refer('', '/World/Ball', 'references', CRATE, '').ok);
+  assert.match(text(LAYOUT), /over "Ball" \(\s*prepend references = @\.\.\/assets\/crate\.usda@\s*\)/);
+  assert.ok(kids('/World/Ball').length);
   usd.setTarget(ROOT);
   undoes(before);
 });
@@ -183,7 +183,7 @@ test('random changes to prims can all be undone and redone', () => {
     usd.setTarget([ROOT, LAYOUT, CRATE, ANIMATION][random(4)]);
     const list = paths(), path = list[random(list.length)];
     const result = [
-      () => add('', path, ['A', 'B', 'Ball'][random(3)], ['Cube', 'Xform', ''][random(3)], random(4) ? '' : CRATE),
+      () => add('', path, ['A', 'B', 'Ball'][random(3)], ['Cube', 'Xform', ''][random(3)]),
       () => rename('', path, `N${random(30)}`),
       () => random(3) ? { ok: false } : remove(path),
       () => refer('', path, random(2) ? 'payload' : 'references', CRATE, ''),
@@ -295,7 +295,7 @@ test('binds materials', () => {
   const before = all();
   const all_ = JSON.parse(usd.materials());
   assert.ok(all_.length > 1, String(all_));
-  const bind = (path, to) => JSON.parse(usd.bindMaterial(path, to));
+  const bind = (path, to) => JSON.parse(usd.bindMaterial(path, to, ''));
   assert.deepEqual(prim('/World/Ball').material, {});
   assert.ok(bind('/World/Ball', all_[0]).ok);
   assert.deepEqual(prim('/World/Ball').material, { path: all_[0], from: '/World/Ball' });
@@ -318,7 +318,7 @@ test('lists the steps, and jumps between them', () => {
   const states = [before];
   for (const name of ['A', 'B', 'C']) { add('', '/World', name, 'Cube', ''); states.push(all()); }
   usd.markSaved(ROOT);
-  add('', '/World', 'D', 'Cube', '');
+  add('', '/World', 'D', 'Cube');
   states.push(all());
   assert.deepEqual(steps().map((s) => s.label), ['Add A', 'Add B', 'Add C', 'Add D']);
   assert.deepEqual(steps()[2].saved, [ROOT]);

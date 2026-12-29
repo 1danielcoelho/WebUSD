@@ -5,12 +5,13 @@ import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import {
   fileName, focusLayer, hierarchy, layer, layerColors, layerNames, layers, phase, playing, revision, say, selected, selectedSpec,
-  selectRow, setLoaded, shortPath, time,
+  selectRow, setLoaded, shortPath, stage, time,
 } from '../app';
 import { usd } from '../core/client';
-import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo, PropertyInfo, RelInfo } from '../core/types';
-import { edit, editedLayer, placeOf, type Place } from '../edits';
-import { addingMetadata, addingProperty, addTarget, dragged, foldedMeta, foldMeta, referring, targeting } from '../prims';
+import { isUnder } from '../core/paths';
+import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo, PropertyInfo, ReferenceKind, RelInfo } from '../core/types';
+import { edit, editedLayer, placeOf, setVariantTarget, type Place } from '../edits';
+import { addingMetadata, addingProperty, addingVariant, addTarget, applying, dragged, foldedMeta, foldMeta, referring, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { METADATA, PROPERTIES, TYPES } from './metadataDocs';
 import { MenuButton, showMenu } from './Popups';
@@ -38,12 +39,22 @@ function LayerChip({ id, path, title }: { id: string; path?: string; title?: str
   );
 }
 
+/** The titles of the sections that the user has closed. */
+const closed = signal<ReadonlySet<string>>(new Set(JSON.parse(localStorage.getItem('closedSections') ?? '[]')));
+function setClosed(title: string, on: boolean) {
+  if (closed.value.has(title) === on) return;
+  const next = new Set(closed.value);
+  if (on) next.add(title);
+  else next.delete(title);
+  closed.value = next;
+  localStorage.setItem('closedSections', JSON.stringify([...next]));
+}
 /** @param aside goes to the end of the line with the title. */
-function Section({ title, count, children, closed, aside }: {
-  title: string; count?: number; children: ComponentChildren; closed?: boolean; aside?: ComponentChildren;
+function Section({ title, count, children, aside }: {
+  title: string; count?: number; children: ComponentChildren; aside?: ComponentChildren;
 }) {
   return (
-    <details class="section" open={!closed}>
+    <details class="section" open={!closed.value.has(title)} onToggle={(e) => setClosed(title, !e.currentTarget.open)}>
       <summary><Icon name="chevron" class="turn" />{title}{count !== undefined && <small>{count}</small>}
         {aside && <><span class="space" />{aside}</>}</summary>
       {children}
@@ -165,6 +176,7 @@ const ATTRIBUTE_META: Record<string, string> = { documentation: '', comment: '',
 const RELATIONSHIP_META: Record<string, string> = { documentation: '', comment: '', displayName: '', displayGroup: '',
   hidden: 'true' };
 const META_OPTIONS: Record<string, string[]> = { upAxis: ['Y', 'Z'],
+  bindMaterialAs: ['weakerThanDescendants', 'strongerThanDescendants'],
   interpolation: ['constant', 'uniform', 'varying', 'vertex', 'faceVarying'],
   kind: ['assembly', 'group', 'component', 'subcomponent'] };
 
@@ -230,15 +242,17 @@ function Metadata({ items, on, prop, layer: id, name }: {
           <button class="fold-dict" aria-label={`${open ? 'Collapse' : 'Expand'} ${key}`} onClick={toggle}>
             <span class={`fold ${open ? 'open' : ''}`}><Icon name="chevron" /></span>
             {entries.length} {entries.length === 1 ? 'entry' : 'entries'}</button>
-          {add && <button class="icon-button go" title={`Add an entry to ${key}`} aria-label={`Add an entry to ${key}`} onClick={add}><Icon name="plus" /></button>}
+          {add && <button class="button small" aria-label={`Add an entry to ${key}`} onClick={add}>Add…</button>}
         </Line>,
         open && entries.map((e) => row(e, depth + 1))];
     }
+    const schemas = key === 'apiSchemas' && !prop && on ? () => { applying.value = { on, name }; } : undefined;
     return (
       <Line key={key} name={label} id={key} kind={m!.type === 'raw' ? undefined : m!.type} docs={docs} depth={depth} from={m!.layer}
         menu={(e) => showMenu(e, <>
           <button onClick={() => copy(key)}>Copy name</button>
           <button disabled={typeof m!.value !== 'string'} onClick={() => copy(m!.value as string)}>Copy value</button>
+          {schemas && <button onClick={schemas}>Edit…</button>}
           <hr />
           <button disabled={!on || !m!.own} onClick={remove}>Remove from {target}</button>
         </>)}
@@ -248,6 +262,7 @@ function Metadata({ items, on, prop, layer: id, name }: {
           ? <ValueEditor value={m!.value} type={m!.type} options={META_OPTIONS[key]} label={key} commit={edit}
               edit={(text) => ({ kind: 'metadata', ...on, prop, key, type: m!.type, text })} />
           : <Shown value={m!.value as string ?? ''} label={key} />}
+        {schemas && <button class="button small" aria-label="Edit the applied schemas" onClick={schemas}>Edit…</button>}
       </Line>);
   };
   return <div class="lines">{nested(items).map((e) => row(e, 0))}</div>;
@@ -260,13 +275,16 @@ function AddMetadata({ items, on, prop, of, name }: {
   /** What gets it, in the words of the user. */
   name: string;
 }) {
-  const all = of === 'attribute' ? ATTRIBUTE_META : of ? RELATIONSHIP_META : on.prim === '/' ? STAGE_META : PRIM_META;
+  const all = of === 'attribute' ? ATTRIBUTE_META : of ? { ...prop!.startsWith('material:binding') && { bindMaterialAs: 'strongerThanDescendants' }, ...RELATIONSHIP_META }
+    : on.prim === '/' ? STAGE_META : PRIM_META;
+  const schemas = !prop && on.prim !== '/' && !items.some((m) => m.key === 'apiSchemas');
   const left = Object.keys(all).filter((k) => !items.some((m) => m.key === k));
   return (
     <div class="add metadata"><MenuButton label="Add…">
       {left.map((key) => <button key={key} onClick={() => void edit({ kind: 'metadata', ...on, prop, key,
         text: key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key] })}>{key}</button>)}
-      {left.length > 0 && <hr />}
+      {schemas && <button onClick={() => { applying.value = { on, name }; }}>apiSchemas…</button>}
+      {(left.length > 0 || schemas) && <hr />}
       <button onClick={() => { addingMetadata.value = { on, prop, name }; }}>Custom…</button>
     </MenuButton></div>
   );
@@ -278,19 +296,25 @@ function Remove({ what, run }: { what: string; run: () => void }) {
   return <button class="remove" title={label} aria-label={label} onClick={run}><Icon name="remove" /></button>;
 }
 
-/** What a prim brings in from other files, and from where that is asked for. */
+const ARCS: Record<ReferenceKind, [name: string, docs: string]> = {
+  references: ['reference', 'Another file or prim whose content goes in here.'],
+  payload: ['payload', 'Another file or prim whose content goes in here, and that can be loaded and unloaded.'],
+  inherits: ['inherit', 'Another prim of the scene that this one follows.'],
+  specializes: ['specialize', 'Another prim of the scene that this one starts out as.'],
+};
+/** What a prim brings in from other files and prims, and from where that is asked for. */
 function References({ info, on }: { info: PrimInfo; on: Place | null }) {
   const count = info.references.reduce((n, r) => n + r.list.reduce((m, l) => m + l.items.length, 0), 0);
   if (!count && !on) return null;
   return (
-    <Section title="References" count={count} closed={!count} aside={info.payloads &&
+    <Section title="References" count={count} aside={info.payloads &&
       <button class="aside" title="With everything below it. This does not change the files."
         onClick={(e) => { e.preventDefault(); void setLoaded(info.path, !info.loaded); }}>{info.loaded ? 'unload' : 'load'} payload</button>}>
       <div class="lines">{info.references.flatMap((r) => r.list.flatMap(({ op, items }) => items.map((item, index) => {
-        const name = r.kind === 'payload' ? 'payload' : 'reference';
+        const [name, docs] = ARCS[r.kind];
         return <Line key={`${r.kind}${r.in}${op}${index}`} from={r.in}
           name={op === 'delete' ? `not this ${name}` : name} kind={op}
-          docs={() => `Another file or prim whose content goes in here${r.kind === 'payload' ? ', and that can be loaded and unloaded' : ''}.`}
+          docs={() => docs}
           remove={!!on && r.own && { what: `this ${name}`,
             run: () => void edit({ kind: 'removeReference', ...on, list: r.kind, op, index }) }}>
           <div class="reference"><Item item={item} layer={r.in} />{!item.asset && !item.path && <span class="value none">nothing</span>}</div>
@@ -367,11 +391,13 @@ function PropertyRow({ prim, id, on, attr, rel, material }: {
   const meta = ((attr ?? rel)?.metadata ?? []).filter((m) => m.key !== 'timeSamples');
   const own = !!on && !!(attr ?? rel)?.own;
   const remove = () => void edit({ kind: 'removeValue', ...on!, name });
+  const now = Number.isNaN(time.value) ? stage.value?.start ?? 0 : time.value;
   const menu = (e: MouseEvent) => showMenu(e, <>
     <button onClick={toggle}>{open.value ? 'Hide details' : 'Show details'}</button>
     <hr />
     <button onClick={() => copy(name)}>Copy name</button>
     <button onClick={() => copy(`${prim}.${name}`)}>Copy path</button>
+    {attr && <button disabled={!on || !attr.value} onClick={() => void edit({ kind: 'key', ...on!, name, time: now })}>Add a key at {+now.toFixed(3)}</button>}
     <button disabled={!attr?.value && !targets?.length} onClick={async () => copy(!attr ? targets!.join('\n')
       : (await usd.valueText(id, prim, name, id ? NaN : time.value)) ?? attr.value ?? '')}>Copy value</button>
     <hr />
@@ -455,6 +481,16 @@ function Sublayers({ id }: { id: string }) {
   );
 }
 
+/** Makes edits to a prim go into its selected variant. */
+function VariantPencil({ prim, set, name }: { prim: string; set: string; name: string }) {
+  const now = layers.value?.inVariant;
+  const on = now?.prim === prim && now.set === set;
+  const title = !name ? 'Pick a variant to put edits into it' : on ? `Edits to this prim go into the variant ${name}. Click to put them next to the variants again.`
+    : `Put edits to this prim, and to those below it, into the variant ${name}`;
+  return <button class="icon-button pencil-in" aria-label={title} title={title} aria-pressed={on} disabled={!name}
+    onClick={() => void setVariantTarget(prim, on ? '' : set, on ? '' : name)}><Icon name="pencil" /></button>;
+}
+
 /** Without anything to show, it is empty. */
 export const Inspector = () => (
   <aside class="inspector" aria-label="Details">{phase.value === 'ready' && <Details />}</aside>
@@ -482,13 +518,32 @@ function Details() {
     p.visible === false && 'hidden', p.instance && 'instance', p.proxy && 'instance proxy',
     p.purpose && p.purpose !== 'default' && p.purpose, p.kind].filter(Boolean) as string[];
   const add = on && !apart ? on : null;
+  const variant = layers.value?.inVariant, inside = !id && variant && isUnder(p.path, variant.prim) ? variant : null;
   const name = isRoot ? (id ? layerNames.value.get(id)! : fileName.value) : p.name || p.path;
+  // Where there are some, they come first, as they decide about all the rest.
+  const variants = <Section title="Variants" count={p.variants?.length ?? 0}>
+    <div class="lines">{p.variants?.map((v) => (
+      <Line key={v.set} name={v.set} kind="variant set">
+        <select class="field choice" aria-label={`Variant ${v.set}`} value={v.selection} disabled={!on} onChange={(e) =>
+          void edit({ kind: 'variant', ...on!, set: v.set, name: e.currentTarget.value })}>
+          <option value="">{id ? 'not set here' : 'none'}</option>
+          {v.options.map((o) => <option key={o}>{o}</option>)}
+        </select>
+        {on && !on.layer && <VariantPencil prim={p.path} set={v.set} name={v.selection} />}
+      </Line>
+    ))}</div>
+    {on && <div class="add"><button class="button" onClick={() => {
+      addingVariant.value = { on, name, sets: p.variants?.map((v) => v.set) ?? [] };
+    }}>Add…</button></div>}
+  </Section>;
   return (
     <Scroll onContextMenu={(e) => showMenu(e, <>
       <button disabled={isRoot} onClick={() => copy(p.path)}>Copy path</button>
       <hr />
       <button disabled={!on || isRoot} onClick={() => { addingProperty.value = { on: on!, name }; }}>Add property…</button>
       <button disabled={!on || isRoot} onClick={() => { referring.value = { on: on!, name }; }}>Add reference…</button>
+      <button disabled={!on || isRoot} onClick={() => { addingVariant.value = { on: on!, name, sets: p.variants?.map((v) => v.set) ?? [] }; }}>Add variant…</button>
+      <button disabled={!on || isRoot} onClick={() => { applying.value = { on: on!, name }; }}>Edit schemas…</button>
       <button disabled={!add} onClick={() => { addingMetadata.value = { on: add!, name }; }}>Add metadata…</button>
       {!id && !isRoot && <><hr />
         <button onClick={() => { withDefaults.value = !withDefaults.value; }}>{withDefaults.value ? 'Hide' : 'Show'} properties at their defaults</button></>}
@@ -503,6 +558,7 @@ function Details() {
             : <span {...explained(p.type || 'untyped prim', undefined, () => p.type ? TYPES[p.type] ?? usd.schemaDocumentation(p.type) : 'A prim without a type is only there to hold others, or to add to what another layer says.')}>
               {`${id ? p.spec.toLowerCase() + ' ' : ''}${p.type || 'untyped prim'}`}</span>}
             {states.map((s) => <span key={s} class="tag">{s}</span>)}
+            {inside && !on?.layer && <span class="tag" title={`Edits to this prim go into the variant ${inside.name} of ${inside.prim}`}>edits variant {inside.name}</span>}
             {!on && <span class="tag" title={p.locked}>read-only</span>}</p>
           {!isRoot && <button class="prim-path" title="Copy path"
             onClick={() => void navigator.clipboard.writeText(p.path)}>{p.path}</button>}
@@ -511,25 +567,13 @@ function Details() {
 
       {id && isRoot && <Sublayers id={id} />}
 
-      {!!p.variants?.length && <Section title="Variants">
-        <div class="lines">{p.variants.map((v) => (
-          <Line key={v.set} name={v.set}>
-            <select class="field choice" aria-label={`Variant ${v.set}`} value={v.selection} disabled={!on} onChange={(e) =>
-              void edit({ kind: 'variant', ...on!, set: v.set, name: e.currentTarget.value })}>
-              <option value="">{id ? 'not set here' : 'none'}</option>
-              {v.options.map((o) => <option key={o}>{o}</option>)}
-            </select>
-          </Line>
-        ))}</div>
-      </Section>}
+      {!!p.variants?.length && variants}
 
       {!isRoot && <Properties key={`${id}${p.path}`} info={p} id={id} on={on} />}
 
       {!isRoot && <References key={`refs${id}${p.path}`} info={p} on={on} />}
 
-      {!!p.apis?.length && <Section title="Applied schemas" count={p.apis.length}>
-        <p class="tags">{p.apis.map((a) => <span key={a} class="tag" {...explained(a, 'API schema', () => usd.schemaDocumentation(a))}>{a}</span>)}</p>
-      </Section>}
+      {!isRoot && on && !p.variants?.length && variants}
 
       {(p.metadata.length > 0 || add) && <Section title="Metadata" count={nested(p.metadata).length}>
         <Metadata items={p.metadata} on={on} layer={id} name={name} />

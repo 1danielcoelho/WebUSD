@@ -5,7 +5,8 @@ import {
   focusLayer, layer, layerColors, layerNames, layers, missing, nextLayer, selectRow, setMuted, shortPath, target,
 } from '../app';
 import type { LayerNode } from '../core/types';
-import { chooseTarget, editedLayer } from '../edits';
+import { chooseTarget, edit, editedLayer, isEditable } from '../edits';
+import { layering } from '../prims';
 import { Icon } from './icons';
 import { showMenu } from './Popups';
 import { Unsaved } from './Save';
@@ -50,7 +51,10 @@ function fold(ids: string[], on: boolean) {
 const foldable = (nodes: LayerNode[]): string[] =>
   nodes.flatMap((n) => n.children.length ? [n.id, ...foldable(n.children)] : []);
 
-function openMenu(e: MouseEvent, node?: LayerNode, isRoot = false) {
+/** The place of a sublayer: the layer that lists it, and its position there. The strongest is 0. */
+interface Slot { parent: string; index: number }
+
+function openMenu(e: MouseEvent, node?: LayerNode, isRoot = false, slot?: Slot) {
   const all = [...layers.value!.stack, ...referenced.value];
   const why = node && lockOf(node);
   showMenu(e, <>
@@ -59,6 +63,12 @@ function openMenu(e: MouseEvent, node?: LayerNode, isRoot = false) {
         onClick={() => void chooseTarget(node.id)}>Send edits here</button>
       <button disabled={isRoot || node.missing} title={isRoot ? ROOT_STAYS : undefined}
         onClick={() => void setMuted(node.id, !node.muted)}>{node.muted ? 'Unmute' : 'Mute'}</button>
+      <hr />
+      <button disabled={!!why} title={why} onClick={() => { layering.value = { parent: node.id, index: 0 }; }}>Add sublayer…</button>
+      <button disabled={!slot || !isEditable(slot.parent)} onClick={() => { layering.value = { ...slot!,
+        times: { name: nameOf(node), offset: node.ownOffset ?? 0, scale: node.ownScale ?? 1 } }; }}>Offset and scale times…</button>
+      <button disabled={!slot || !isEditable(slot.parent)} title={isRoot ? 'The scene is made of this layer' : slot ? 'Does not delete its file' : undefined}
+        onClick={() => removeLayer(slot!)}>Remove{slot && ` from ${layerNames.value.get(slot.parent)}`}</button>
       <hr />
       <button disabled={!node.children.length} onClick={() => fold(foldable([node]), false)}>Expand all below</button>
       <button disabled={!node.children.length} onClick={() => fold(foldable([node]), true)}>Collapse all below</button>
@@ -75,11 +85,61 @@ const ROOT_STAYS = 'USD cannot mute the root layer of a stage. Its sublayers can
 const lockOf = (node: LayerNode) => node.locked ? 'Layers inside of a .usdz cannot be edited'
   : node.missing || node.muted ? 'This layer is not in use' : undefined;
 
+const nameOf = (node: LayerNode) => layerNames.value.get(node.id) ?? node.name;
+const removeLayer = ({ parent, index }: Slot) => void edit({ kind: 'removeSublayer', layer: parent, index });
+
+/** The sublayer that is being dragged. */
+const carried = signal<(Slot & { id: string }) | null>(null);
+/** Where it would go. */
+const goal = signal<{ id: string; slot?: Slot; at: 'before' | 'into' | 'after' } | null>(null);
+/** Properties for a tab that sublayers can be dragged from, and dropped on or next to. */
+const dragging = (node: LayerNode, slot?: Slot) => ({
+  draggable: !!slot && isEditable(slot.parent),
+  onDragStart: (e: DragEvent) => {
+    e.stopPropagation();
+    e.dataTransfer!.setData('text/plain', shortPath(node.id));
+    e.dataTransfer!.effectAllowed = 'move';
+    carried.value = { ...slot!, id: node.id };
+  },
+  onDragEnd: () => { carried.value = goal.value = null; },
+  onDragOver: (e: DragEvent) => {
+    const from = carried.value;
+    if (!from) return;
+    const { top, height } = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const y = (e.clientY - top) / height;
+    // Next to the root layer there is no place.
+    const at = slot && y < 0.3 ? 'before' : slot && y > 0.7 ? 'after' : 'into';
+    const to = at === 'into' ? node.id : slot!.parent;
+    // Not below itself, and not where it is.
+    const has = (l: LayerNode, id: string): boolean => l.id === id || l.children.some((c) => has(c, id));
+    const find = (list: LayerNode[]): LayerNode | undefined => {
+      for (const l of list) {
+        const hit = l.id === from.id ? l : find(l.children);
+        if (hit) return hit;
+      }
+    };
+    const own = find(layers.value!.stack);
+    goal.value = !own || has(own, to) || !isEditable(to) || (at === 'into' && from.parent === to) ? null : { id: node.id, slot, at };
+    if (goal.value) e.preventDefault();
+  },
+  onDragLeave: () => { goal.value = null; },
+  onDrop: (e: DragEvent) => {
+    const from = carried.value, to = goal.value;
+    carried.value = goal.value = null;
+    if (!from || !to) return;
+    e.preventDefault();
+    void edit({ kind: 'moveSublayer', layer: from.parent, index: from.index,
+      ...to.at === 'into' ? { to: node.id, at: 0 } : { to: slot!.parent, at: slot!.index + (to.at === 'after' ? 1 : 0) } });
+  },
+  'data-over': goal.value?.id === node.id && goal.value.slot?.parent === slot?.parent ? goal.value.at : undefined,
+});
+
 /** Goes to a layer. On the one already shown, goes from its prims to itself. */
 const show = (id: string | null) =>
   void (layer.value === id && nextLayer.value === id ? selectRow(null) : focusLayer(id));
 
-function LayerTab({ node, depth, isRoot }: { node: LayerNode; depth: number; isRoot?: boolean }) {
+/** @param slot where it is a sublayer, if that is in the layer stack. */
+function LayerTab({ node, depth, isRoot, slot }: { node: LayerNode; depth: number; isRoot?: boolean; slot?: Slot }) {
   const closed = isFolded(node.id);
   const active = nextLayer.value === node.id;
   const unused = node.missing || node.muted;
@@ -87,7 +147,8 @@ function LayerTab({ node, depth, isRoot }: { node: LayerNode; depth: number; isR
   return (
     <>
       <div class={`tab ${active ? 'active' : ''} ${node.muted ? 'muted' : ''} ${node.missing ? 'gone' : ''}`}
-        style={{ '--depth': depth, '--layer': layerColors.value.get(node.id) }} onContextMenu={(e) => openMenu(e, node, isRoot)}>
+        {...dragging(node, slot)}
+        style={{ '--depth': depth, '--layer': layerColors.value.get(node.id) }} onContextMenu={(e) => openMenu(e, node, isRoot, slot)}>
         {/* Not disabled, as Firefox would open no menu on it then. */}
         <button class="tab-main" aria-disabled={unused}
           title={`${node.anonymous ? 'Only what this session changed, in memory' : shortPath(node.id)}\n` +
@@ -112,7 +173,8 @@ function LayerTab({ node, depth, isRoot }: { node: LayerNode; depth: number; isR
           </button>}
         <Pencil node={node} />
       </div>
-      {!closed && node.children.map((c) => <LayerTab key={c.id} node={c} depth={depth + 1} />)}
+      {!closed && node.children.map((c, index) => <LayerTab key={c.id} node={c} depth={depth + 1}
+        slot={isRoot || slot || node.anonymous ? { parent: node.id, index } : undefined} />)}
     </>
   );
 }
@@ -149,6 +211,7 @@ export function LayerRail() {
       <h2 title="Opinions in a layer win over those in the layers below it">Layer stack <small>strongest on top</small></h2>
       <LayerTab key={session.id} node={session} depth={0} />
       <LayerTab key={root.id} node={root} depth={0} isRoot />
+      <div class="add"><button class="button" aria-label="Add a layer" onClick={() => { layering.value = { parent: root.id, index: 0 }; }}>Add…</button></div>
 
       {referenced.value.length + muted.length > 0 && <h2>Referenced layers</h2>}
       {referenced.value.map((n) => <LayerTab key={n.id} node={n} depth={0} />)}

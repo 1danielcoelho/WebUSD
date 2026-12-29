@@ -16,8 +16,9 @@ picture is drawn by a small three.js renderer and only approximates usdview.
   Rest the mouse on a name to read what USD's schemas say about it.
 - Draws meshes, basic shapes, curves, points, instances, skinned meshes and blend
   shapes, with UsdPreviewSurface materials, UsdLux lights, cameras and animation.
+- *View > Stage statistics* counts what a scene is made of, and lists what is largest in it.
 
-Not supported yet: MaterialX, subdivision (the control cage is drawn), UDIMs beyond
+Not supported yet: shaders other than the ones under *Materials* below, subdivision (the control cage is drawn), UDIMs beyond
 the first tile, NURBS, volumes, nested point instancers, and custom asset resolvers.
 
 ## Moving around
@@ -51,7 +52,20 @@ The handles in the 3D view move, rotate and scale the selected prim (W, E, R, an
 none; hold Ctrl for steps). They change the transform ops that the prim has, whatever
 those are, and only add one if none fits.
 
-The + next to the search adds prims, also from a file. Renaming (F2) and deleting (Del)
+*Add…* below the hierarchy adds prims. Copying and pasting (Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+D)
+makes a full copy: everything that the scene says about the prim and the ones below it, from
+all of its layers, goes into the layer with the pencil. What was a reference still is one. The
+copy also goes to the clipboard as .usda text, for a text editor or another tab.
+
+*Add…* below the layer stack adds a sublayer, new or from a file. A new one gets its file when
+you save. Layers can be dragged to make them stronger or weaker, or below another one, and their
+menu takes them out of the stack or shifts their times. This never deletes a file.
+
+*Variants* in the property panel adds variants to a prim. The pencil next to one sends all edits
+to the prim into it, until you click it again. API schemas are part of the metadata: *Edit…* next
+to `apiSchemas` lists those that USD knows, and takes names of your own.
+
+Renaming (F2) and deleting (Del)
 in the composed scene is the exception to the pencil: they change every layer that
 mentions the prim, and whatever points to it. So does dragging a prim below another one
 in the hierarchy, which also keeps it where it is in the scene. While you look at the layer with the
@@ -69,6 +83,17 @@ from the files that it reads and from text that you apply.
 
 *File > Reload from disk* picks up what other programs changed, and keeps the
 selection and the view.
+
+## Materials
+
+*View > Material purpose* picks between the bindings that a prim may have for previews and for
+final renders, and *Render context* between the surfaces that a material may have for different
+renderers. MaterialX and Arnold standard surfaces, OpenPBR and glTF surfaces are drawn as the
+UsdPreviewSurface that comes closest: colours, textures and the main sliders are taken over,
+but not what node graphs compute. Where a material has no surface for the chosen context, the
+universal one is drawn, or else any that can be. Others, such as PxrSurface or MDL, are grey.
+
+A click on `material:binding` sets the material, for all purposes or for one of them.
 
 ## Console
 
@@ -101,7 +126,9 @@ hierarchy loads or unloads its payloads. With *Options > Load payloads when open
 switched off, they all wait for that.
 
 A page can have 4 GB of memory for USD. When that gets tight, or there is more geometry
-than can be drawn, loading stops and says so. Copies of the same thing are drawn together,
+than can be drawn, loading stops and says so. Text files are the exception to all this: USD
+reads those as a whole, so a .usda of more than about 2.5 GB cannot be opened. `usdcat big.usda -o big.usdc`
+helps. Copies of the same thing are drawn together,
 textures get smaller the more there are, and only the 16 strongest lights are used.
 
 ## Opening scenes
@@ -110,7 +137,7 @@ Browsers do not let a page follow a reference out of a single file. If a scene i
 spread over several files, open its folder, or open the file and choose the
 folder when asked. Chrome and Edge remember that folder. Paths from another
 machine, such as `X:/show/Shot/tree.usd`, are found if you opened a folder
-called `Shot`.
+called `Shot`. On Windows, browsers cannot read files whose whole path has 260 characters or more.
 
 *Options > Interpolate between keys* is USD's choice between linear and held
 interpolation. It is not stored in the scene.

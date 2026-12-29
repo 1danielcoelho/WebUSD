@@ -3,6 +3,7 @@
 #include "inspect.h"
 #include "edit.h"
 #include "meta.h"
+#include "scene.h"
 
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -208,10 +209,13 @@ static bool writeList(Json& j, const VtValue& v, const SdfLayerHandle& in) {
 /// Writes the references and payloads that one spec brings in, or takes away.
 /// @param own whether edits go to this spec.
 static void writeReferences(Json& j, const SdfLayerHandle& layer, const SdfPath& path, bool own) {
-    for (const TfToken& field : {SdfFieldKeys->References, SdfFieldKeys->Payload}) {
+    const std::pair<const char*, TfToken> arcs[] = {
+        {"references", SdfFieldKeys->References}, {"payload", SdfFieldKeys->Payload},
+        {"inherits", SdfFieldKeys->InheritPaths}, {"specializes", SdfFieldKeys->Specializes}};
+    for (const auto& [kind, field] : arcs) {
         const VtValue v = layer->GetField(path, field);
         if (v.IsEmpty()) continue;
-        j.beginObj().kv("kind", field).kv("in", layer->GetIdentifier()).kv("own", own);
+        j.beginObj().kv("kind", kind).kv("in", layer->GetIdentifier()).kv("own", own);
         writeList(j, v, layer);
         j.endObj();
     }
@@ -267,11 +271,13 @@ static std::string subLayerId(const SdfLayerHandle& parent, const std::string& p
 
 /// Writes a layer and its sublayers, strongest first. Sublayers that are muted
 /// or missing are not part of the composed tree, so they come from the paths.
-static void writeStack(Json& j, const SdfLayerHandle& layer,
-                       const SdfLayerOffset& offset, std::set<std::string>& seen) {
+/// @param own the part of `offset` that is written right above it.
+static void writeStack(Json& j, const SdfLayerHandle& layer, const SdfLayerOffset& offset,
+                       std::set<std::string>& seen, const SdfLayerOffset& own = SdfLayerOffset()) {
     j.beginObj();
     writeLayer(j, layer);
     j.kv("offset", offset.GetOffset()).kv("scale", offset.GetScale());
+    j.kv("ownOffset", own.GetOffset()).kv("ownScale", own.GetScale());
     j.kv("muted", gStage->IsLayerMuted(layer->GetIdentifier()));
     j.key("children").beginArr();
     const bool cycle = !seen.insert(layer->GetIdentifier()).second;
@@ -282,7 +288,7 @@ static void writeStack(Json& j, const SdfLayerHandle& layer,
             const std::string id = subLayerId(layer, paths[i]);
             const SdfLayerOffset local = i < offsets.size() ? offsets[i] : SdfLayerOffset();
             if (SdfLayerHandle sub = SdfLayer::Find(id)) {
-                writeStack(j, sub, offset * local, seen);
+                writeStack(j, sub, offset * local, seen, local);
             } else {
                 j.beginObj();
                 j.kv("id", id).kv("name", TfGetBaseName(id));
@@ -302,6 +308,7 @@ std::string layers() {
     Json j;
     j.beginObj();
     std::set<std::string> seen;
+    checkTarget();
     j.key("stack").beginArr();
     writeStack(j, gStage->GetSessionLayer(), SdfLayerOffset(), seen);
     writeStack(j, gStage->GetRootLayer(), SdfLayerOffset(), seen);
@@ -650,7 +657,7 @@ std::string primInfo(const std::string& path, double t) {
     if (canHaveMaterial) {
         UsdRelationship binding;
         const UsdShadeMaterial material = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(
-            UsdShadeTokens->allPurpose, &binding);
+            materialPurpose(), &binding);
         j.key("material").beginObj();
         if (material) j.kv("path", material.GetPath().GetString()).kv("from", binding.GetPrim().GetPath().GetString());
         j.endObj();
@@ -902,7 +909,8 @@ std::string specInfo(const std::string& id, const std::string& pathString,
     j.key("metadata");
     writeFields(j, layer, path, own,
                 {SdfFieldKeys->TypeName, SdfFieldKeys->Specifier, SdfFieldKeys->VariantSelection,
-                 SdfFieldKeys->References, SdfFieldKeys->Payload});
+                 SdfFieldKeys->References, SdfFieldKeys->Payload,
+                 SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes});
     j.key("references").beginArr();
     writeReferences(j, layer, path, own);
     j.endArr();

@@ -2,6 +2,7 @@
 #include "mesh.h"
 
 #include "pxr/base/gf/matrix4d.h"
+#include "pxr/base/tf/stringUtils.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usdGeom/basisCurves.h"
@@ -69,6 +70,9 @@ std::map<SdfPath, std::shared_ptr<SkinBinding>> gSkins;
 /// Prims outside of a skinned mesh that its shape depends on.
 std::map<SdfPath, std::vector<std::string>> gSkinSources;
 std::vector<std::pair<std::string, std::string>> gUnsupported;  // path, type
+/// The render contexts that materials have a surface for.
+std::set<std::string> gContexts;
+TfToken gPurpose = TfToken("preview"), gContext;
 
 template <class T>
 T get(const UsdAttribute& attr, UsdTimeCode time, T fallback = T()) {
@@ -155,7 +159,7 @@ bool gprimVaries(const UsdPrim& p) {
 
 void writeMaterials(Json& j, const UsdPrim& prim) {
     auto bound = [](const UsdPrim& p) {
-        UsdPrim m = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(&gBindings, &gCollections).GetPrim();
+        UsdPrim m = UsdShadeMaterialBindingAPI(p).ComputeBoundMaterial(&gBindings, &gCollections, gPurpose).GetPrim();
         // Copies made by scene graph instancing share their materials, too.
         if (m && m.IsInstanceProxy()) m = m.GetPrimInPrototype();
         return m ? m.GetPath().GetString() : std::string();
@@ -310,6 +314,11 @@ void visit(Json& j, const UsdPrim& prim, Parent ctx, UsdTimeCode time) {
         ctx.moves |= gXforms.TransformMightBeTimeVarying(prim) ||
                      varies(im.GetVisibilityAttr());
     }
+    if (prim.IsA<UsdShadeMaterial>())
+        for (const UsdShadeOutput& o : UsdShadeMaterial(prim).GetSurfaceOutputs()) {
+            const std::string name = o.GetBaseName();
+            if (const size_t end = name.rfind(":surface"); end != std::string::npos) gContexts.insert(name.substr(0, end));
+        }
     if (prim.IsA<UsdSkelRoot>()) {
         const UsdSkelRoot root(prim);
         std::vector<UsdSkelBinding> bindings;
@@ -378,14 +387,25 @@ void clearScene() {
     gSkins.clear();
     gSkinSources.clear();
     gUnsupported.clear();
+    gContexts.clear();
     clearCaches();
     gSkels.Clear();
 }
 
-static void writeUnsupported(Json& j) {
+void setMaterialView(const std::string& purpose, const std::string& context) {
+    gPurpose = TfToken(purpose);
+    gContext = TfToken(context);
+    gBindings.clear();
+}
+TfToken materialPurpose() { return gPurpose; }
+
+static void writeFindings(Json& j) {
     j.key("unsupported").beginArr();
     for (const auto& [path, type] : gUnsupported)
         j.beginObj().kv("path", path).kv("type", type).endObj();
+    j.endArr();
+    j.key("contexts").beginArr();
+    for (const std::string& c : gContexts) j.val(c);
     j.endArr();
 }
 
@@ -398,7 +418,7 @@ std::string buildScene(double t) {
     for (const UsdPrim& p : gStage->GetPseudoRoot().GetFilteredChildren(drawnPrims()))
         visit(j, p, Parent(), time);
     j.endArr();
-    writeUnsupported(j);
+    writeFindings(j);
     j.endObj();
     return j.out;
 }
@@ -448,7 +468,7 @@ std::string extendScene(const std::vector<std::string>& prims) {
         if (drawn) visit(j, prim, ctx, time);
     }
     j.endArr();
-    writeUnsupported(j);
+    writeFindings(j);
     j.endObj();
     return j.out;
 }
@@ -594,6 +614,123 @@ static void writeUv(Json& j, const UsdShadeInput& stInput, UsdTimeCode time) {
     }
 }
 
+/// An input of another surface shader, and what it is for a UsdPreviewSurface.
+struct Translated {
+    const char *from, *to;
+    bool isColor;
+    double fallback;  // of a single number, or of all three
+};
+/// Shaders that are close enough to a UsdPreviewSurface to stand in for them. These are only
+/// the inputs that matter most.
+static const std::vector<Translated>* translationFor(const std::string& id) {
+    static const std::vector<Translated> standard = {
+        {"base_color", "diffuseColor", true, 0.8}, {"metalness", "metallic", false, 0}, {"specular_roughness", "roughness", false, 0.2},
+        {"specular_IOR", "ior", false, 1.5}, {"coat", "clearcoat", false, 0}, {"coat_roughness", "clearcoatRoughness", false, 0.1},
+        {"opacity", "opacity", false, 1}, {"normal", "normal", true, -1}};
+    static const std::vector<Translated> open = {
+        {"base_color", "diffuseColor", true, 0.8}, {"base_metalness", "metallic", false, 0}, {"specular_roughness", "roughness", false, 0.3},
+        {"specular_ior", "ior", false, 1.5}, {"coat_weight", "clearcoat", false, 0}, {"coat_roughness", "clearcoatRoughness", false, 0},
+        {"geometry_opacity", "opacity", false, 1}, {"geometry_normal", "normal", true, -1}};
+    static const std::vector<Translated> gltf = {
+        {"base_color", "diffuseColor", true, 1}, {"metallic", "metallic", false, 1}, {"roughness", "roughness", false, 1},
+        {"ior", "ior", false, 1.5}, {"clearcoat", "clearcoat", false, 0}, {"clearcoat_roughness", "clearcoatRoughness", false, 0},
+        {"emissive", "emissiveColor", true, 0}, {"alpha", "opacity", false, 1}, {"normal", "normal", true, -1}};
+    if (id.find("standard_surface") != std::string::npos) return &standard;
+    if (id.find("open_pbr") != std::string::npos) return &open;
+    if (id.find("gltf_pbr") != std::string::npos) return &gltf;
+    return nullptr;
+}
+static bool isPreviewSurface(const std::string& id) {
+    return id == "UsdPreviewSurface" || id.rfind("ND_UsdPreviewSurface", 0) == 0;
+}
+
+/// The surface of a material to draw: that of the chosen context, else the one for all
+/// renderers, else any that can be drawn.
+static UsdShadeShader surfaceOf(const UsdShadeMaterial& mat) {
+    if (!mat) return UsdShadeShader();
+    const UsdShadeShader wanted = mat.ComputeSurfaceSource(TfTokenVector{gContext});
+    if (wanted) return wanted;
+    UsdShadeShader other;
+    for (const UsdShadeOutput& o : mat.GetSurfaceOutputs()) {
+        const std::string name = o.GetBaseName();
+        const size_t end = name.rfind(":surface");
+        if (end == std::string::npos) continue;
+        const UsdShadeShader s = mat.ComputeSurfaceSource(TfTokenVector{TfToken(name.substr(0, end))});
+        const std::string id = s ? shaderId(s.GetPrim()).GetString() : "";
+        if (isPreviewSurface(id) || translationFor(id)) return s;
+        if (!other) other = s;
+    }
+    return other;
+}
+
+/// The image that an output of a node in a material leads to, and which part of it.
+struct Image {
+    UsdShadeShader node = UsdShadeShader();
+    UsdAttribute file;
+    std::string channel;
+};
+static Image imageBehind(const UsdAttribute& src, int depth = 0) {
+    Image out;
+    if (!src || depth > 8 || !UsdShadeOutput::IsOutput(src)) return out;
+    const UsdShadeShader node(src.GetPrim());
+    const std::string id = shaderId(src.GetPrim()), name = UsdShadeOutput(src).GetBaseName();
+    std::string channel;
+    if (name.size() == 4 && name.rfind("out", 0) == 0) channel = name.substr(3);
+    if (id.find("extract") != std::string::npos) {
+        const int at = get(producer(node.GetInput(TfToken("index"))), UsdTimeCode::EarliestTime(), 0);
+        channel = std::string(1, "rgba"[std::clamp(at, 0, 3)]);
+    }
+    for (const char* n : {"file", "filename"})
+        if (const UsdAttribute file = producer(node.GetInput(TfToken(n)))) return Image{node, file, channel};
+    for (const UsdShadeInput& input : node.GetInputs()) {
+        const UsdAttribute next = producer(input);
+        if (!next || next.GetPrim() == src.GetPrim()) continue;
+        out = imageBehind(next, depth + 1);
+        if (!out.file) continue;
+        if (!channel.empty()) out.channel = channel;
+        return out;
+    }
+    return out;
+}
+
+/// Writes an input of a shader in the words of another one.
+static void writeTranslated(Json& j, const UsdShadeShader& surface, const Translated& t, UsdTimeCode time) {
+    const UsdAttribute src = producer(surface.GetInput(TfToken(t.from)));
+    if (const Image image = imageBehind(src); image.file) {
+        j.key(t.to).beginObj().key("texture").beginObj();
+        j.kv("file", assetPathOf(image.file, time));
+        j.kv("output", t.isColor ? std::string("rgb") : image.channel.empty() ? std::string("r") : image.channel);
+        j.kv("wrapS", "repeat").kv("wrapT", "repeat");
+        const std::string space = TfStringToLower(image.file.GetColorSpace().GetString());
+        if (space.find("srgb") != std::string::npos) j.kv("sourceColorSpace", "sRGB");
+        else if (!space.empty() && space != "auto") j.kv("sourceColorSpace", "raw");
+        const GfVec2f tiles = get(producer(image.node.GetInput(TfToken("uvtiling"))), time, GfVec2f(1));
+        if (tiles != GfVec2f(1)) {
+            j.key("transform").beginArr();
+            for (double d : {(double)tiles[0], (double)tiles[1], 0., 0., 0.}) j.val(d);
+            j.endArr();
+        }
+        // "texcoord" may lead to a node that names the UV set.
+        if (const UsdAttribute uv = producer(image.node.GetInput(TfToken("texcoord")))) {
+            VtValue name;
+            if (const UsdAttribute a = producer(UsdShadeShader(uv.GetPrim()).GetInput(TfToken("geomprop")))) a.Get(&name, time);
+            if (!name.IsEmpty()) j.kv("uv", TfStringify(name));
+        }
+        j.endObj().endObj();
+        return;
+    }
+    if (t.fallback < 0) return;
+    VtValue v;
+    if (src && !UsdShadeOutput::IsOutput(src)) src.Get(&v, time);
+    GfVec3f color((float)t.fallback);
+    if (v.IsHolding<GfVec3f>()) color = v.UncheckedGet<GfVec3f>();
+    else if (v.IsHolding<float>()) color = GfVec3f(v.UncheckedGet<float>());
+    j.key(t.to).beginObj();
+    if (t.isColor) { j.key("value"); write(j, color); }
+    else j.kv("value", (double)(color[0] + color[1] + color[2]) / 3);
+    j.endObj();
+}
+
 std::string materialInfo(const std::string& path, double t) {
     const UsdTimeCode time = toTime(t);
     UsdShadeMaterial mat(gStage->GetPrimAtPath(SdfPath(path)));
@@ -608,11 +745,28 @@ std::string materialInfo(const std::string& path, double t) {
     }
     Json j;
     j.beginObj().kv("path", shown.GetString());
-    UsdShadeShader surface = mat ? mat.ComputeSurfaceSource() : UsdShadeShader();
+    const UsdShadeShader surface = surfaceOf(mat);
     const TfToken id = surface ? shaderId(surface.GetPrim()) : TfToken();
     j.kv("shader", id);
+    const auto* translation = translationFor(id);
+    j.kv("drawn", isPreviewSurface(id) || translation);
     j.key("inputs").beginObj();
-    if (id == "UsdPreviewSurface") {
+    if (translation) {
+        const float glass = std::max(get(producer(surface.GetInput(TfToken("transmission"))), time, 0.f),
+                                     get(producer(surface.GetInput(TfToken("transmission_weight"))), time, 0.f));
+        for (const Translated& input : *translation) {
+            // Light passes through glass, which is as good as not being there.
+            if (glass > 0 && std::string(input.to) == "opacity") j.key("opacity").beginObj().kv("value", 1 - 0.8 * glass).endObj();
+            else writeTranslated(j, surface, input, time);
+        }
+        const float glow = std::max(get(producer(surface.GetInput(TfToken("emission"))), time, 0.f),
+                                    std::min(get(producer(surface.GetInput(TfToken("emission_luminance"))), time, 0.f) / 1000, 1.f));
+        if (glow > 0) {
+            j.key("emissiveColor").beginObj().key("value");
+            write(j, get(producer(surface.GetInput(TfToken("emission_color"))), time, GfVec3f(1)) * glow);
+            j.endObj();
+        }
+    } else if (isPreviewSurface(id)) {
         for (const UsdShadeInput& input : surface.GetInputs()) {
             const UsdAttribute src = producer(input);
             if (!src) continue;

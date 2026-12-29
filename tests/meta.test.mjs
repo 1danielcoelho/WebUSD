@@ -133,9 +133,9 @@ test('lists the types there are', () => {
 });
 
 test('adds prims of types that USD does not know', () => {
-  const made = JSON.parse(usd.addPrim('', '/World', 'Thing', 'StudioThing', ''));
+  const made = JSON.parse(usd.addPrim('', '/World', 'Thing', 'StudioThing'));
   assert.equal(made.prim, '/World/Thing');
   assert.equal(JSON.parse(usd.primInfo('/World/Thing', 1)).type, 'StudioThing');
   assert.match(text(), /def StudioThing "Thing"/);
-  for (const bad of ['a b', '1x', 'x"', 'x{']) assert.match(JSON.parse(usd.addPrim('', '/World', 'Thing', bad, '')).error, /cannot be a type/, bad);
+  for (const bad of ['a b', '1x', 'x"', 'x{']) assert.match(JSON.parse(usd.addPrim('', '/World', 'Thing', bad)).error, /cannot be a type/, bad);
 });

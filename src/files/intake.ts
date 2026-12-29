@@ -13,6 +13,8 @@ export interface Target {
 export interface Choice { source: Source; scenes: string[] }
 
 export const canUseFolders = 'showDirectoryPicker' in window;
+/** Whether the browser lets the user choose where a file goes. */
+export const canSaveAs = 'showSaveFilePicker' in window;
 const USD = /\.(usd|usda|usdc|usdz)$/i;
 
 // ---------------------------------------------------------------- memory
@@ -223,6 +225,50 @@ export async function askForFile(): Promise<Target | Choice | null> {
     if ((e as Error).name === 'AbortError') return null;
     throw e;
   }
+}
+
+/** Asks where to put a new file. Null if the user changes their mind. */
+export async function saveAs(name: string): Promise<FileSystemFileHandle | null> {
+  try {
+    return await (window as unknown as {
+      showSaveFilePicker(o: object): Promise<FileSystemFileHandle>;
+    }).showSaveFilePicker({ id: 'webusd', suggestedName: name,
+      types: [{ description: 'USD scene', accept: { 'model/vnd.usd': [name.endsWith('.usdc') ? '.usdc' : '.usda', '.usda'].filter((x, i, a) => a.indexOf(x) === i) } }] });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') return null;
+    throw e;
+  }
+}
+export async function writeTo(handle: FileSystemFileHandle, data: Uint8Array<ArrayBuffer> | string) {
+  // The browser writes to a second file and only swaps it in on close.
+  const out = await handle.createWritable();
+  try {
+    await out.write(data);
+    await out.close();
+  } catch (e) {
+    await out.abort().catch(() => {});
+    throw e;
+  }
+}
+
+const EMPTY = `#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+}
+`;
+/** Starts a scene with nothing in it but a root prim. Where the browser can, in a file of the user's choice. */
+export async function newScene(): Promise<Target | Choice | null> {
+  if (!canSaveAs) return openLoose([['untitled.usda', new File([EMPTY], 'untitled.usda')]]);
+  const file = await saveAs('untitled.usda');
+  if (!file) return null;
+  await writeTo(file, EMPTY);
+  return openFile(file);
 }
 
 export async function askForFolder(): Promise<Target | Choice | null> {

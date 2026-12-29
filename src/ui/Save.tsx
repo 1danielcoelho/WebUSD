@@ -24,7 +24,9 @@ export function SaveDialog() {
       <ul class="save-list">
         {now.layers.map((l) => <li key={l.id}>
           <LayerName id={l.id} />
-          {l.changedOnDisk && <small class="error">This file was changed by another program since you opened it. Saving would lose that.</small>}
+          {l.isNew && <small>A new file</small>}
+          {l.changedOnDisk && <small class="error">{l.modified === undefined ? 'By now, another program made a file with this name.'
+            : 'This file was changed by another program since you opened it.'} Saving would lose that.</small>}
         </li>)}
       </ul>
       <div class="buttons">

@@ -10,7 +10,7 @@ import { ancestors } from './paths';
 import { inParts } from './split';
 import type {
   Changes, Copies, Diagnostic, Edit, EditResult, Frame, Geometry, GizmoInfo, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
-  Loaded, PropertyInfo, Rows, SaveInfo, Scene, ScriptResult, Source, StageInfo, UnloadedBox,
+  Loaded, PropertyInfo, Rows, SaveInfo, Scene, Schemas, ScriptResult, Source, StageInfo, Statistics, UnloadedBox,
 } from './types';
 
 /** The functions bound in native/src/main.cpp. Strings hold JSON. */
@@ -45,12 +45,30 @@ interface Core {
   addProperty(layer: string, prim: string, name: string, type: string, uniform: boolean, text: string): string;
   typeNames(): string;
   setVariant(layer: string, prim: string, set: string, name: string): string;
-  addPrim(layer: string, parent: string, name: string, type: string, asset: string): string;
+  addPrim(layer: string, parent: string, name: string, type: string): string;
   renamePrim(layer: string, prim: string, name: string): string;
   reparentPrim(layer: string, prim: string, parent: string, time: number): string;
   deletePrim(prim: string): string;
   setTargets(layer: string, prim: string, name: string, targets: string[]): string;
-  bindMaterial(prim: string, material: string): string;
+  bindMaterial(prim: string, material: string, purpose: string): string;
+  newSublayer(parent: string, index: number, path: string): string;
+  addSublayer(parent: string, index: number, path: string): string;
+  removeSublayer(parent: string, index: number): string;
+  moveSublayer(from: string, index: number, to: string, at: number): string;
+  setSublayerOffset(parent: string, index: number, offset: number, scale: number): string;
+  copyPrim(layer: string, prim: string): string;
+  pastePrim(layer: string, parent: string): string;
+  duplicatePrim(layer: string, prim: string): string;
+  copyText(longest: number): string;
+  copyFromText(text: string): string;
+  apiSchemas(layer: string, prim: string): string;
+  applySchema(layer: string, prim: string, name: string, on: boolean): string;
+  addVariant(layer: string, prim: string, set: string, name: string): string;
+  setVariantTarget(prim: string, set: string, name: string): string;
+  addKey(layer: string, prim: string, name: string, time: number): string;
+  statistics(): string;
+  setMaterialView(purpose: string, context: string): void;
+  exportStage(ext: string): string;
   materials(): string;
   attributeType(layer: string, prim: string, name: string): string;
   jumpTo(step: number): string;
@@ -122,7 +140,8 @@ let core: Core;
 /** Functions of the core that may bring in files. */
 type Opening = 'openStage' | 'loadMore' | 'setMetadata' | 'removeMetadata' | 'setVariant' | 'addPrim' | 'renamePrim'
   | 'reparentPrim' | 'deletePrim' | 'removePrim' | 'addReference' | 'removeReference' | 'undo' | 'redo' | 'jumpTo'
-  | 'setLayerMuted' | 'setLayerText' | 'runPython';
+  | 'setLayerMuted' | 'setLayerText' | 'runPython' | 'newSublayer' | 'addSublayer' | 'removeSublayer' | 'moveSublayer'
+  | 'setSublayerOffset' | 'pastePrim' | 'duplicatePrim' | 'applySchema' | 'addVariant';
 /** Calls one of them, which gets its files right away if the browser allows it. */
 async function opening<K extends Opening>(name: K, ...args: Parameters<Core[K]>): Promise<string> {
   const call = (n: string) => (core as unknown as Record<string, (...a: unknown[]) => string>)[n](...args);
@@ -172,6 +191,7 @@ function forgetFiles() {
   tried.clear();
   modified.clear();
   missing.clear();
+  made.clear();
 }
 
 /** Notes what was not found, and gets what the core could not wait for. True if that was something. */
@@ -193,7 +213,8 @@ const outcome = (ok: boolean, left = 0): OpenResult => {
   for (const path of disk.broken)
     diagnostics.push({ level: 'error', text: `${path} was changed by something else. Use File > Reload from disk.` });
   disk.broken.clear();
-  return { ok, missing: [...missing].sort(), diagnostics, left };
+  const outOfMemory = diagnostics.some((d) => isOutOfMemory(d.text)) || undefined;
+  return { ok, missing: [...missing].sort(), diagnostics, left, outOfMemory };
 };
 
 /** How long to load payloads before the scene is shown for the first time, in ms. */
@@ -309,11 +330,21 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
     case 'removeMetadata': return JSON.parse(await opening('removeMetadata', layer, e.prim, e.prop ?? '', e.key));
     case 'addProperty': return JSON.parse(core.addProperty(layer, e.prim, e.name, e.type, e.uniform, e.text));
     case 'variant': return JSON.parse(await opening('setVariant', layer, e.prim, e.set, e.name));
-    case 'addPrim': return JSON.parse(await opening('addPrim', layer, e.prim, e.name, e.type, e.asset ?? ''));
+    case 'addPrim': return JSON.parse(await opening('addPrim', layer, e.prim, e.name, e.type));
     case 'rename': return JSON.parse(await opening('renamePrim', layer, e.prim, e.name));
     case 'reparent': return JSON.parse(await opening('reparentPrim', layer, e.prim, e.to, e.time));
     case 'targets': return JSON.parse(core.setTargets(layer, e.prim, e.name, e.targets));
-    case 'bind': return JSON.parse(core.bindMaterial(e.prim, e.material));
+    case 'bind': return JSON.parse(core.bindMaterial(e.prim, e.material, e.purpose));
+    case 'addVariant': return JSON.parse(await opening('addVariant', layer, e.prim, e.set, e.name));
+    case 'key': return JSON.parse(core.addKey(layer, e.prim, e.name, e.time));
+    case 'schema': return JSON.parse(await opening('applySchema', layer, e.prim, e.name, e.on));
+    case 'paste': return JSON.parse(await opening('pastePrim', layer, e.prim));
+    case 'duplicate': return JSON.parse(await opening('duplicatePrim', layer, e.prim));
+    case 'newSublayer': return newSublayer(e.layer, e.index, e.path);
+    case 'addSublayer': return JSON.parse(await opening('addSublayer', layer, e.index, e.path));
+    case 'removeSublayer': return JSON.parse(await opening('removeSublayer', layer, e.index));
+    case 'moveSublayer': return JSON.parse(await opening('moveSublayer', layer, e.index, e.to, e.at));
+    case 'sublayerTimes': return JSON.parse(await opening('setSublayerOffset', layer, e.index, e.offset, e.scale));
     case 'jump': return JSON.parse(await opening('jumpTo', e.step));
     case 'delete': return JSON.parse(layer ? await opening('removePrim', layer, e.prim) : await opening('deletePrim', e.prim));
     case 'addReference': return JSON.parse(await opening('addReference', layer, e.prim, e.list, e.asset, e.path));
@@ -325,7 +356,31 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
   }
 }
 
+/** Makes a layer that has no file yet, and sends all further edits there. */
+async function newSublayer(parent: string, index: number, path: string): Promise<EditResult> {
+  if (!(tried.get(path) && made.has(path)) && (await read(path)))
+    return { ok: false, error: `There already is a file called ${path.split('/').at(-1)} there. Add that one instead, or choose another name.` };
+  core.FS.mkdirTree(dirname(path));
+  // From here on, the core has it, and does not need to ask for it.
+  tried.set(path, true);
+  made.add(path);
+  const result: EditResult = JSON.parse(await opening('newSublayer', parent, index, path));
+  if (result.ok) core.setTarget(path);
+  return result;
+}
+/** The layers that were made since the scene was opened. */
+const made = new Set<string>();
+
 // ---------------------------------------------------------------- calls
+
+/** What browsers and the core say when there is no memory left. */
+const isOutOfMemory = (text: string) => /bad_alloc|out of memory|OOM|allocation (failed|size)|array length|memory access out of bounds/i.test(text);
+/**
+ * Text of this size, in bytes, does not fit next to what USD makes of it: it reads text files
+ * as a whole, and a page has 4 GB for everything.
+ */
+const TOO_LONG = 2.6e9;
+const isText = async (blob: Blob) => (await blob.slice(0, 5).text()) === '#usda';
 
 /** Characters that a text can have before the page or the core run out of memory. */
 const LONGEST = 200e6;
@@ -334,7 +389,7 @@ const api = {
   version: () => core.version(),
 
   /** @param all whether to load payloads. */
-  async open(source: Source, path: string, all = true): Promise<OpenResult> {
+  async open(source: Source, path: string, all = true): Promise<OpenResult & { /** Of the file, if it cannot be opened. */ size?: number; text?: boolean }> {
     core.closeStage();
     isOpen = false;
     forgetFiles();
@@ -342,9 +397,18 @@ const api = {
     root = path;
     count = 0;
     if (!(await provide(path))) return { ok: false, missing: [path], diagnostics: [] };
-    const result = await openAll(all);
-    isOpen = result.ok;
-    return result;
+    const file = (await read(path))!, text = await isText(file);
+    const tooLarge = { ok: false, missing: [], diagnostics: [], outOfMemory: true, size: file.size, text };
+    if (text && file.size > TOO_LONG) return tooLarge;
+    try {
+      const result = await openAll(all);
+      isOpen = result.ok;
+      return result.ok ? result : { ...result, size: file.size, text };
+    } catch (e) {
+      if (!isOutOfMemory(messageOf(e))) throw e;
+      core.closeStage();
+      return tooLarge;
+    }
   },
   /** Whether values change gradually between keys. Stays that way for all scenes. */
   setInterpolation: (linear: boolean) => core.setInterpolation(linear),
@@ -392,6 +456,26 @@ const api = {
     return JSON.parse(core.completePython(text));
   },
   setTarget: (layer: string) => core.setTarget(layer),
+  /** Makes edits to a prim go into its selected variant. Without a set, they no longer do. */
+  setVariantTarget: (prim: string, set: string, name: string): EditResult => JSON.parse(core.setVariantTarget(prim, set, name)),
+  /** Keeps a copy of a prim, for the 'paste' edit. The result has its name as `value`. */
+  copyPrim: (layer: string | null, prim: string): EditResult => JSON.parse(core.copyPrim(layer ?? '', prim)),
+  /** The copy as text, or "" if that would be too long. */
+  copyText: (longest: number) => core.copyText(longest),
+  /** Takes the prims of a text as the copy. */
+  copyFromText: (text: string): EditResult => JSON.parse(core.copyFromText(text)),
+  schemas: (layer: string | null, prim: string): Schemas | null => JSON.parse(core.apiSchemas(layer ?? '', prim)),
+  statistics: (): Statistics => JSON.parse(core.statistics()),
+  /** Which materials to draw. Stays that way for all scenes. See native/src/scene.h. */
+  setMaterialView: (purpose: string, context: string) => core.setMaterialView(purpose, context),
+  /** The whole scene as one layer. */
+  exportStage(ext: 'usda' | 'usdc'): Uint8Array<ArrayBuffer> {
+    const file = core.exportStage(ext);
+    if (!file) throw new Error('USD could not write the scene');
+    const data = core.FS.readFile(file);
+    core.FS.unlink(file);
+    return data;
+  },
   valueText: (layer: string | null, prim: string, name: string, time: number): string | null =>
     JSON.parse(core.valueText(layer ?? '', prim, name, time)),
   timeSamples: (layer: string, prim: string, name: string): { time: number; value: string; size?: number }[] =>
@@ -511,8 +595,10 @@ function buffersIn(value: unknown, out: Set<ArrayBuffer> = new Set()): Set<Array
 // One call at a time: the core has a single stage and a single thread.
 let queue: Promise<unknown> = Promise.resolve();
 /** Calls that work without an open stage. All others would crash the core. */
-const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset', 'setInterpolation']);
+const ANYTIME = new Set<keyof Api>(['version', 'open', 'asset', 'setInterpolation', 'setMaterialView']);
 let isOpen = false;
+const messageOf = (e: unknown) => e instanceof WebAssembly.Exception ? core.getExceptionMessage(e).join(': ')
+  : e instanceof Error ? e.message : String(e);
 
 self.onmessage = ({ data }: MessageEvent<{ id: number; name: keyof Api; args: never[] }>) => {
   if (data.name in apart) {
@@ -532,9 +618,9 @@ self.onmessage = ({ data }: MessageEvent<{ id: number; name: keyof Api; args: ne
       self.postMessage({ id: data.id, result, log },
         { transfer: binary ? [...buffersIn(result)] : [] });
     } catch (e) {
-      let error = e instanceof Error ? e.message : String(e);
-      if (e instanceof WebAssembly.Exception) error = core.getExceptionMessage(e).join(': ');
-      self.postMessage({ id: data.id, error });
+      const error = messageOf(e);
+      self.postMessage({ id: data.id, error: isOutOfMemory(error)
+        ? 'There is no memory left, of the 4 GB that a web page can have. Unload what you do not need from the hierarchy, or open the scene again.' : error });
     }
   });
 };
