@@ -15,11 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,8 +28,9 @@ jobs:
           python-version: '3.14'
       - run: pip install cmake==4.5.2 ninja
 
-      # OpenUSD takes long to compile, but only changes with these files.
-      - uses: actions/cache@v4
+      # OpenUSD takes long to compile, but only changes with these files. It is
+      # saved right away, so that a failure further down doesn't cost it.
+      - uses: actions/cache/restore@v4
         id: sdk
         with:
           path: |
@@ -41,6 +39,13 @@ jobs:
           key: sdk-${{ runner.os }}-${{ hashFiles('native/build-sdk.sh', 'native/patches/**') }}
       - if: steps.sdk.outputs.cache-hit != 'true'
         run: bash native/build-sdk.sh
+      - if: steps.sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .deps/emsdk
+            .deps/sdk
+          key: ${{ steps.sdk.outputs.cache-primary-key }}
 
       - run: bash native/build.sh
       - run: npm ci
@@ -50,5 +55,14 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+
+  # On its own, so that it can be run again without building again.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
       - uses: actions/deploy-pages@v4
         id: pages
