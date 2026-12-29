@@ -233,7 +233,7 @@ export async function saveAs(name: string): Promise<FileSystemFileHandle | null>
     return await (window as unknown as {
       showSaveFilePicker(o: object): Promise<FileSystemFileHandle>;
     }).showSaveFilePicker({ id: 'webusd', suggestedName: name,
-      types: [{ description: 'USD scene', accept: { 'model/vnd.usd': [name.endsWith('.usdc') ? '.usdc' : '.usda', '.usda'].filter((x, i, a) => a.indexOf(x) === i) } }] });
+      types: [{ description: 'USD scene', accept: { 'model/vnd.usd': [...new Set([name.slice(name.lastIndexOf('.')), '.usda', '.usdc', '.usd'])] } }] });
   } catch (e) {
     if ((e as Error).name === 'AbortError') return null;
     throw e;

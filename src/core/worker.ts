@@ -4,13 +4,13 @@ import coreUrl from '../../native/dist/webusd.js?url';
 import wasmUrl from '../../native/dist/webusd.wasm?url';
 import pythonUrl from '../../native/dist/webusd.python.wasm?url';
 import libraryUrl from '../../native/dist/python.zip?url';
-import { reader, type ReadFile } from '../files/sources';
+import { isTooLong, reader, TILE, type ReadFile } from '../files/sources';
 import { Disk, type FileSystem } from './disk';
 import { ancestors } from './paths';
 import { inParts } from './split';
 import type {
-  Changes, Copies, Diagnostic, Edit, EditResult, Frame, Geometry, GizmoInfo, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
-  Loaded, PropertyInfo, Rows, SaveInfo, Scene, Schemas, ScriptResult, Source, StageInfo, Statistics, UnloadedBox,
+  Changes, Copies, Diagnostic, Edit, EditResult, FindingGroup, Findings, Frame, Geometry, GizmoInfo, Layers, MaterialInfo, OpenResult, PrimInfo, PrimRow,
+  Loaded, PropertyInfo, Rows, SaveInfo, Scene, Schemas, ScriptResult, Sites, Source, StageInfo, Statistics, UnloadedBox,
 } from './types';
 
 /** The functions bound in native/src/main.cpp. Strings hold JSON. */
@@ -25,6 +25,7 @@ interface Core {
   loadMore(ms: number): string;
   loadPrim(path: string): number;
   unloadPrim(path: string): number;
+  payloadsBelow(prim: string): string;
   stopLoading(): number;
   retryPayloads(paths: string[]): void;
   wantChanged(): number;
@@ -67,6 +68,11 @@ interface Core {
   setVariantTarget(prim: string, set: string, name: string): string;
   addKey(layer: string, prim: string, name: string, time: number): string;
   statistics(): string;
+  checkStage(restart: boolean, ms: number): string;
+  fixAll(name: string): string;
+  sitesOf(prim: string): string;
+  sendOpinions(prim: string, fromLayer: string, fromPath: string, toLayer: string, toPath: string, items: string[], below: boolean, keep: boolean): string;
+  swapSublayer(parent: string, index: number, path: string): string;
   setMaterialView(purpose: string, context: string): void;
   exportStage(ext: string): string;
   materials(): string;
@@ -84,7 +90,7 @@ interface Core {
   redo(): string;
   valueText(layer: string, prim: string, name: string, time: number): string;
   timeSamples(layer: string, prim: string, name: string): string;
-  exportLayer(id: string): string;
+  exportLayer(id: string, as: string): string;
   markSaved(id: string): void;
   stageInfo(): string;
   layers(): string;
@@ -141,7 +147,8 @@ let core: Core;
 type Opening = 'openStage' | 'loadMore' | 'setMetadata' | 'removeMetadata' | 'setVariant' | 'addPrim' | 'renamePrim'
   | 'reparentPrim' | 'deletePrim' | 'removePrim' | 'addReference' | 'removeReference' | 'undo' | 'redo' | 'jumpTo'
   | 'setLayerMuted' | 'setLayerText' | 'runPython' | 'newSublayer' | 'addSublayer' | 'removeSublayer' | 'moveSublayer'
-  | 'setSublayerOffset' | 'pastePrim' | 'duplicatePrim' | 'applySchema' | 'addVariant';
+  | 'setSublayerOffset' | 'pastePrim' | 'duplicatePrim' | 'applySchema' | 'addVariant'
+  | 'fixAll' | 'sendOpinions' | 'swapSublayer';
 /** Calls one of them, which gets its files right away if the browser allows it. */
 async function opening<K extends Opening>(name: K, ...args: Parameters<Core[K]>): Promise<string> {
   const call = (n: string) => (core as unknown as Record<string, (...a: unknown[]) => string>)[n](...args);
@@ -160,6 +167,7 @@ const isUsd = (path: string) => /\.(usd|usda|usdc|usdz)$/i.test(path);
 const dirname = (path: string) => path.slice(0, path.lastIndexOf('/'));
 
 let read: ReadFile = async () => null;
+let from: Source | null = null;
 let root = '';
 /** What became of every USD file asked for so far. */
 const tried = new Map<string, boolean>();
@@ -345,6 +353,9 @@ async function apply(e: Edit, gesture: number): Promise<EditResult> {
     case 'removeSublayer': return JSON.parse(await opening('removeSublayer', layer, e.index));
     case 'moveSublayer': return JSON.parse(await opening('moveSublayer', layer, e.index, e.to, e.at));
     case 'sublayerTimes': return JSON.parse(await opening('setSublayerOffset', layer, e.index, e.offset, e.scale));
+    case 'swapSublayer': return JSON.parse(await opening('swapSublayer', layer, e.index, e.path));
+    case 'send': return JSON.parse(await opening('sendOpinions', e.prim, e.from.layer, e.from.path, e.to.layer, e.to.path, e.items, e.below, e.keep));
+    case 'fix': return JSON.parse(await opening('fixAll', e.name));
     case 'jump': return JSON.parse(await opening('jumpTo', e.step));
     case 'delete': return JSON.parse(layer ? await opening('removePrim', layer, e.prim) : await opening('deletePrim', e.prim));
     case 'addReference': return JSON.parse(await opening('addReference', layer, e.prim, e.list, e.asset, e.path));
@@ -393,6 +404,7 @@ const api = {
     core.closeStage();
     isOpen = false;
     forgetFiles();
+    from = source;
     read = reader(source);
     root = path;
     count = 0;
@@ -430,6 +442,7 @@ const api = {
     if (!readable) return { ...failed, diagnostics: JSON.parse(core.takeDiagnostics()) };
     core.releaseLayers();
     forgetFiles();
+    from = source;
     read = next;
     await provide(root);
     const result = await openAll();
@@ -466,6 +479,24 @@ const api = {
   copyFromText: (text: string): EditResult => JSON.parse(core.copyFromText(text)),
   schemas: (layer: string | null, prim: string): Schemas | null => JSON.parse(core.apiSchemas(layer ?? '', prim)),
   statistics: (): Statistics => JSON.parse(core.statistics()),
+  sites: (prim: string): Sites => JSON.parse(core.sitesOf(prim)),
+  /** Looks for mistakes for a while. Goes on with that when it is called again. */
+  async check(restart: boolean, ms: number): Promise<Findings> {
+    const { files, ...found }: Findings & { files?: { file: string; prim: string; name: string; count: number }[] } =
+      JSON.parse(core.checkStage(restart, ms));
+    core.takeMisses();
+    if (!files) return found;
+    const there = await Promise.all(files.map(({ file }) => api.asset(file).catch(() => null)));
+    const lost = files.filter((_, i) => !there[i]);
+    const long = new Set(from ? await Promise.all(lost.map(async (f) => await isTooLong(from!, f.file) ? f : null)) : []);
+    const add = (name: string, level: FindingGroup['level'], docs: string, lost: typeof files) => lost.length && found.groups!.push({ rule: '', name, level, count: lost.length, docs,
+      first: lost.slice(0, 200).map((f) => ({ path: `${f.prim}.${f.name}`, layer: '',
+        text: f.file + (f.count > 1 ? `, also used in ${f.count - 1} other ${f.count > 2 ? 'places' : 'place'}` : '') })) } satisfies FindingGroup);
+    add('MissingFile', 'error', 'All files that prims refer to have to be there.', lost.filter((f) => !long.has(f)));
+    add('LongPath', 'info', 'Windows does not let browsers read files whose whole path has 260 characters or more. '
+      + 'Nothing is wrong with the scene. Moving it into a folder with a shorter path helps.', lost.filter((f) => long.has(f)));
+    return found;
+  },
   /** Which materials to draw. Stays that way for all scenes. See native/src/scene.h. */
   setMaterialView: (purpose: string, context: string) => core.setMaterialView(purpose, context),
   /** The whole scene as one layer. */
@@ -481,10 +512,14 @@ const api = {
   timeSamples: (layer: string, prim: string, name: string): { time: number; value: string; size?: number }[] =>
     JSON.parse(core.timeSamples(layer, prim, name)),
   saveInfo: (ids: string[]): SaveInfo[] => ids.map((id) => ({ id, modified: modified.get(id) })),
-  /** A layer the way it goes into its file. */
-  async exportLayer(id: string): Promise<Uint8Array<ArrayBuffer>> {
+  /**
+   * A layer the way it goes into its file.
+   * @param as another file that it goes to. The name tells the format. With a full path, the
+   * paths in the layer change so that they still lead to the same files.
+   */
+  async exportLayer(id: string, as = ''): Promise<Uint8Array<ArrayBuffer>> {
     await disk.hold(id);
-    const file = core.exportLayer(id);
+    const file = core.exportLayer(id, as);
     if (!file) throw new Error(`USD could not write ${id}`);
     const data = core.FS.readFile(file);
     core.FS.unlink(file);
@@ -510,6 +545,8 @@ const api = {
   },
   /** Leaves out what is not loaded yet, and tells how many payloads that are. */
   stopLoading: () => core.stopLoading(),
+  /** Whether there are payloads in or below a prim that are loaded, and some that are not. */
+  payloadsBelow: (prim: string): { loaded: boolean; unloaded: boolean } => JSON.parse(core.payloadsBelow(prim)),
   /** Loads or unloads a prim, with everything below it. Null if there is nothing to. */
   async setLoaded(prim: string, on: boolean): Promise<OpenResult | null> {
     core.takeMisses();
@@ -576,7 +613,7 @@ const api = {
   /** A texture or other plain file, also from inside a .usdz package. */
   async asset(path: string): Promise<Blob | null> {
     if (!path.includes('[')) return read(path);
-    const bytes = core.readAsset(path);
+    const bytes = core.readAsset(path.replace(TILE, '1001'));
     return bytes && new Blob([bytes as Uint8Array<ArrayBuffer>]);
   },
 };

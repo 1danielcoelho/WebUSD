@@ -15,28 +15,30 @@ import { copy, cut, duplicate, paste, pasteFromMenu, remove, selectedPrim, start
 import { AddDialogs } from './AddPrim';
 import { AddDataDialogs } from './AddData';
 import { LayerDialogs } from './AddLayer';
+import { CheckDialog, checking } from './Check';
 import { Drawer } from './Drawer';
 import { Help, help } from './Help';
 import { Icon } from './icons';
 import { Inspector } from './Inspector';
 import { LayerRail } from './LayerRail';
 import { LayerText, TextButtons } from './LayerText';
-import { Dialog, Menu, ShownMenu, SubMenu } from './Popups';
+import { Dialog, Entry, Menu, ShownMenu, SubMenu } from './Popups';
 import { PrimTree } from './PrimTree';
 import { LeaveDialog, SaveDialog } from './Save';
 import { SchemaDialog } from './SchemaDialog';
+import { SendDialog } from './Send';
 import { counting, StatisticsDialog } from './Statistics';
 import { ShownTip } from './Tip';
 import { Tools, toolKey } from './Tools';
 
-const Check = ({ label, value, set, title }: { label: string; value: boolean; set: (on: boolean) => void; title?: string }) => (
-  <label class="check" title={title}><input type="checkbox" checked={value}
+const Check = ({ label, value, set, title, off }: { label: string; value: boolean; set: (on: boolean) => void; title?: string; off?: boolean }) => (
+  <label class={`check ${off ? 'off' : ''}`} title={title}><input type="checkbox" checked={value} disabled={off}
     onChange={(e) => set(e.currentTarget.checked)} />{label}</label>
 );
 
 /** One of several choices, of which exactly one is on. */
-const Radio = ({ group, label, on, pick, title }: { group: string; label: string; on: boolean; pick: () => void; title?: string }) => (
-  <label class="check" title={title}><input type="radio" name={group} checked={on} onChange={pick} />{label}</label>
+const Radio = ({ group, label, on, pick, title, off }: { group: string; label: string; on: boolean; pick: () => void; title?: string; off?: boolean }) => (
+  <label class={`check ${off ? 'off' : ''}`} title={title}><input type="radio" name={group} checked={on} disabled={off} onChange={pick} />{label}</label>
 );
 const MATERIAL_PURPOSES: [string, string, string][] = [
   ['preview', 'Preview', 'Materials that are bound for previews, where there are any. This is what usdview shows.'],
@@ -48,37 +50,38 @@ const CONTEXTS: Record<string, string> = { '': 'Universal', mtlx: 'mtlx (Materia
 const step = (label?: string) => label ? `: ${label[0].toLowerCase()}${label.slice(1)}` : '';
 
 function TopBar() {
-  const n = unsaved.value.length, prim = selectedPrim();
+  const n = unsaved.value.length;
+  const none = phase.value !== 'ready' && 'Open a scene first', noPrim = none || (!selectedPrim() && 'Select a prim first');
   const folder = target.value ? shortPath(target.value.root).slice(0, -fileName.value.length) : '';
   return (
     <header class="top">
       <div class="menus"><Menu label="File">
-        <button onClick={() => void open(intake.newScene)}>New scene…</button>
-        <button onClick={() => void open(intake.askForFile)}>Open file… <kbd>Ctrl O</kbd></button>
-        <button onClick={() => void open(intake.askForFolder)}>Open folder…</button>
-        <button onClick={() => void openSample()}>Open the sample scene</button>
+        <Entry run={() => void open(intake.newScene)}>New scene…</Entry>
+        <Entry run={() => void open(intake.askForFile)} keys="Ctrl O">Open file…</Entry>
+        <Entry run={() => void open(intake.askForFolder)}>Open folder…</Entry>
+        <Entry run={() => void openSample()}>Open the sample scene</Entry>
         <hr />
-        <button disabled={!canReload.value || phase.value !== 'ready'} onClick={() => void reload()}
-          title={target.value && !canReload.value ? 'This browser cannot read the files again. Open them once more instead.' : undefined}>
-          {target.value?.source.kind === 'url' ? 'Reload' : 'Reload from disk'}</button>
-        <button disabled={!n} onClick={() => void save()}>Save changed layers… <kbd>Ctrl S</kbd></button>
-        <button disabled={phase.value !== 'ready'} onClick={() => void exportScene()}
-          title="Writes everything into one new file, without layers, references and variants">Export flattened…</button>
+        <Entry not={none || (!canReload.value && 'This browser cannot read the files again. Open them once more instead.')} run={() => void reload()}>
+          {target.value?.source.kind === 'url' ? 'Reload' : 'Reload from disk'}</Entry>
+        <Entry not={none || (!n && 'Nothing has changed since it was saved')} run={() => void save()} keys="Ctrl S">Save changed layers…</Entry>
+        <Entry not={none} run={() => void exportScene()}
+          title="Writes everything into one new file, without layers, references and variants">Export flattened…</Entry>
       </Menu>
       <Menu label="Edit">
-        <button disabled={!layers.value?.undo} onClick={undo}>Undo{step(layers.value?.undo)} <kbd>Ctrl Z</kbd></button>
-        <button disabled={!layers.value?.redo} onClick={redo}>Redo{step(layers.value?.redo)} <kbd>Ctrl Y</kbd></button>
+        <Entry not={!layers.value?.undo && 'There is nothing to undo'} run={undo} keys="Ctrl Z">Undo{step(layers.value?.undo)}</Entry>
+        <Entry not={!layers.value?.redo && 'There is nothing to redo'} run={redo} keys="Ctrl Y">Redo{step(layers.value?.redo)}</Entry>
         <hr />
-        <button disabled={!prim} onClick={() => void cut()}>Cut <kbd>Ctrl X</kbd></button>
-        <button disabled={!prim} onClick={() => void copy()}>Copy <kbd>Ctrl C</kbd></button>
-        <button disabled={phase.value !== 'ready'} onClick={() => void pasteFromMenu()}>Paste <kbd>Ctrl V</kbd></button>
-        <button disabled={!prim} onClick={duplicate}>Duplicate <kbd>Ctrl D</kbd></button>
-        <button disabled={!prim} onClick={remove}>Delete <kbd>Del</kbd></button>
+        <Entry not={noPrim} run={() => void cut()} keys="Ctrl X">Cut</Entry>
+        <Entry not={noPrim} run={() => void copy()} keys="Ctrl C">Copy</Entry>
+        <Entry not={none} run={() => void pasteFromMenu()} keys="Ctrl V">Paste</Entry>
+        <Entry not={noPrim} run={duplicate} keys="Ctrl D">Duplicate</Entry>
+        <Entry not={noPrim} run={remove} keys="Del">Delete</Entry>
       </Menu>
       <Menu label="View">
         <Check label="Grid" value={grid.value} set={setGrid} />
         <Check label="Camera frustums" value={frustums.value} set={setFrustums} />
-        <Check label="Lights of the scene" value={sceneLights.value && hasLights.value} set={setSceneLights} />
+        <Check label="Lights of the scene" value={sceneLights.value && hasLights.value} set={setSceneLights}
+          off={!hasLights.value} title={hasLights.value ? undefined : 'This scene has no lights'} />
         <hr />
         <SubMenu label="Geometry purpose" now={[...new Set(['default', ...purposes.value])].join(', ')}>
           <label class="check" title="What has no purpose is always shown"><input type="checkbox" checked disabled />Default</label>
@@ -90,19 +93,23 @@ function TopBar() {
             on={materialPurpose.value === p} pick={() => setMaterialView(p, renderContext.value)} />)}
         </SubMenu>
         <SubMenu label="Render context" now={renderContext.value || 'universal'}>
-          {['', ...renderContexts.value.filter(Boolean)].map((c) => <Radio key={c} group="render-context" label={CONTEXTS[c] ?? c}
-            title={c ? undefined : 'The surface that materials have for all renderers, or any other if there is none'}
-            on={renderContext.value === c} pick={() => setMaterialView(materialPurpose.value, c)} />)}
-          {!renderContexts.value.some(Boolean) && <p class="hint">No material here has others</p>}
+          {[...new Set([...Object.keys(CONTEXTS), ...renderContexts.value])].map((c) => {
+            const off = !!c && !renderContexts.value.includes(c);
+            return <Radio key={c} group="render-context" label={CONTEXTS[c] ?? c} off={off}
+              title={off ? 'No material in this scene has a surface for it' : c ? undefined : 'The surface that materials have for all renderers, or any other if there is none'}
+              on={renderContext.value === c} pick={() => setMaterialView(materialPurpose.value, c)} />;
+          })}
         </SubMenu>
         <hr />
-        <button onClick={() => viewport.frame(selected.value)}>Frame selection <kbd>F</kbd></button>
-        <button onClick={() => viewport.frame(null)}>Frame everything <kbd>Ctrl A</kbd></button>
+        <Entry not={none || (!selected.value && 'Select a prim first')} run={() => viewport.frame(selected.value)} keys="F">Frame selection</Entry>
+        <Entry not={none} run={() => viewport.frame(null)} keys="Ctrl A">Frame everything</Entry>
         <hr />
-        <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', true)}>Load all payloads</button>
-        <button disabled={phase.value !== 'ready'} onClick={() => void setLoaded('/', false)}>Unload all payloads</button>
+        <Entry not={none} run={() => void setLoaded('/', true)}>Load all payloads</Entry>
+        <Entry not={none} run={() => void setLoaded('/', false)}>Unload all payloads</Entry>
         <hr />
-        <button disabled={phase.value !== 'ready'} onClick={() => { counting.value = true; }}>Stage statistics…</button>
+        <Entry not={none} run={() => { counting.value = true; }}>Stage statistics…</Entry>
+        <Entry not={none} run={() => { checking.value = true; }} title="Looks for mistakes, like usdchecker does">Check the stage…</Entry>
+        <hr />
         <Check label="Console" value={drawer.value === 'console'} set={() => toggleDrawer('console')} />
         <Check label="History" value={drawer.value === 'history'} set={() => toggleDrawer('history')} />
       </Menu>
@@ -115,8 +122,8 @@ function TopBar() {
           title="Values change linearly from one key to the next. Without this, each is held until the next key." />
       </Menu>
       <Menu label="Help">
-        <button onClick={() => { help.value = 'controls'; }}>Controls… <kbd>?</kbd></button>
-        <button onClick={() => { help.value = 'about'; }}>About…</button>
+        <Entry run={() => { help.value = 'controls'; }} keys="?">Controls…</Entry>
+        <Entry run={() => { help.value = 'about'; }}>About…</Entry>
       </Menu></div>
       <p class="title" title={target.value ? shortPath(target.value.root) : undefined}>
         {fileName.value ? <><small>{folder}</small><strong class="file">{fileName.value}</strong></> : 'WebUSD'}
@@ -421,6 +428,8 @@ export function App() {
       <SchemaDialog />
       <LayerDialogs />
       <StatisticsDialog />
+      <CheckDialog />
+      <SendDialog />
       <ShownMenu />
       <ShownTip />
       <Help />

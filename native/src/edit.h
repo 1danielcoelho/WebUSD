@@ -71,7 +71,9 @@ std::string timeSamples(const std::string& layerId, const std::string& prim, con
 
 /// Writes a layer to a file in memory, in the format it came in. Returns the
 /// path of that file, or "".
-std::string exportLayer(const std::string& layerId);
+/// @param as another file that it is for, or "". The name tells the format. With a full
+/// path, the paths in the layer change so that they still lead to the same files.
+std::string exportLayer(const std::string& layerId, const std::string& as);
 void markSaved(const std::string& layerId);
 /// Writes the whole scene to a file in memory, as one layer without references. Returns
 /// the path of that file, or "".

@@ -82,7 +82,7 @@ export class Materials {
     let image = this.images.get(key);
     if (!image) {
       // Tiled textures are not supported yet; the first tile stands in.
-      image = usd.asset(file.replace('<UDIM>', '1001'))
+      image = usd.asset(file)
         .then((blob) => blob && decode(blob, file, () => roomFor(this.used), channel))
         .catch(() => null)
         .then((texture) => {

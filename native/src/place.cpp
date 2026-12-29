@@ -80,8 +80,12 @@ std::string freeName(const Place& at, const std::string& name) {
 }
 
 std::string relativeTo(const SdfLayerHandle& layer, const std::string& path) {
-    if (path.empty() || path[0] != '/' || layer->IsAnonymous()) return path;
-    const auto from = TfStringSplit(TfGetPathName(layer->GetIdentifier()), "/");
+    return layer->IsAnonymous() ? path : pathBetween(layer->GetIdentifier(), path);
+}
+
+std::string pathBetween(const std::string& file, const std::string& path) {
+    if (path.empty() || path[0] != '/') return path;
+    const auto from = TfStringSplit(TfGetPathName(file), "/");
     const auto to = TfStringSplit(path, "/");
     size_t same = 0;
     while (same + 1 < from.size() && same + 1 < to.size() && from[same] == to[same]) ++same;

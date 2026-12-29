@@ -1,4 +1,5 @@
 // The JavaScript interface of the core. The typed wrapper is src/core/worker.ts.
+#include "check.h"
 #include "copy.h"
 #include "edit.h"
 #include "history.h"
@@ -9,6 +10,7 @@
 #include "python.h"
 #include "scene.h"
 #include "schemas.h"
+#include "send.h"
 #include "stats.h"
 #include "sublayers.h"
 #include "text.h"
@@ -233,6 +235,11 @@ std::string targets(const std::string& layer, const std::string& prim, const std
     return setTargets(layer, prim, name, emscripten::vecFromJSArray<std::string>(paths));
 }
 
+std::string send(const std::string& prim, const std::string& fromLayer, const std::string& fromPath, const std::string& toLayer,
+                 const std::string& toPath, const val& items, bool below, bool keep) {
+    return sendOpinions(prim, fromLayer, fromPath, toLayer, toPath, emscripten::vecFromJSArray<std::string>(items), below, keep);
+}
+
 std::string takeDiagnostics() {
     Json j;
     j.beginArr();
@@ -266,6 +273,7 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("stopLoading", +[] { return (int)stopLoading(); });
     function("unloadPrim", +[](const std::string& p) { return (int)unloadPrim(p); });
     function("loadPrim", +[](const std::string& p) { return (int)loadPrim(p); });
+    function("payloadsBelow", &payloadsBelow);
     function("unloadedBoxes", &unloadedBoxes);
     function("extendScene", &extend);
     function("instances", &instancesOf);
@@ -302,6 +310,7 @@ EMSCRIPTEN_BINDINGS(webusd) {
     opening("newSublayer", &newSublayer);
     opening("removeSublayer", &removeSublayer);
     opening("moveSublayer", &moveSublayer);
+    opening("swapSublayer", &swapSublayer);
     opening("setSublayerOffset", &setSublayerOffset);
     function("copyPrim", &copyPrim);
     opening("pastePrim", &pastePrim);
@@ -314,6 +323,10 @@ EMSCRIPTEN_BINDINGS(webusd) {
     function("setVariantTarget", &setVariantTarget);
     function("addKey", &addKey);
     function("statistics", &statistics);
+    function("checkStage", &checkStage);
+    opening("fixAll", &fixAll);
+    function("sitesOf", &sitesOf);
+    opening("sendOpinions", &send);
     function("setMaterialView", &setMaterialView);
     function("exportStage", &exportStage);
     function("materials", &materials);

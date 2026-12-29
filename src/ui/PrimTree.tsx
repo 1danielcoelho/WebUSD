@@ -1,23 +1,73 @@
 // The hierarchy panel. Only the rows in view are drawn, so large stages stay quick.
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, setLoaded, viewport } from '../app';
+import { hierarchy, layer, layerNames, search, selected, selectedSpec, selectRow, setLoaded, time, viewport } from '../app';
+import { usd } from '../core/client';
 import { ancestors, isUnder } from '../core/paths';
-import type { PrimRow } from '../core/types';
+import type { PrimInfo, PrimRow } from '../core/types';
 import type { Hierarchy } from '../hierarchy';
 import { edit, editedLayer, placeOf } from '../edits';
 import {
-  copy, cut, dragged, duplicate, makeDefault, pasteFromMenu, pasteParent, remove, rename, reparent, renaming, selectedPrim, startAdding, startRename, toggleVisible,
+  copy, cut, dragged, duplicate, makeDefault, NO_PLACE, pasteFromMenu, pasteParent, remove, rename, reparent, renaming, selectedPrim, sending,
+  startAdding, startRename, toggleVisible,
 } from '../prims';
 import { Icon, primIcon } from './icons';
-import { ContextMenu } from './Popups';
+import { ContextMenu, Entry } from './Popups';
 import { Scroll } from './Scroll';
 
 const ROW = 24;
 const TAGS = { ref: 'Has references', pay: 'Has payloads', inst: 'Instance of a shared prototype' };
 
-/** Where a paste goes, in the words of a menu. */
-const nameOf = (parent: string) => parent === '/' ? 'at the top' : `into ${parent.split('/').at(-1)}`;
+/** What a menu wants to know about its prim. */
+interface About { about?: PrimInfo | null; /** Which kinds there are, also below it. */ payloads?: { loaded: boolean; unloaded: boolean } }
+/**
+ * What there is to do with a prim, or with the hierarchy if there is no row.
+ * @param info of the composed prim. Undefined until that is known, and null if there is none.
+ */
+function PrimMenu({ rows, row, about: info, payloads }: { rows: Hierarchy; row?: PrimRow } & About) {
+  const id = layer.value, prim = selected.value;
+  const target = layerNames.value.get(editedLayer.value ?? '');
+  const place = row && placeOf(id, row.path, prim), kids = !row?.kids && 'There is nothing below it';
+  const none = !row && 'Click on a prim with the right button for this';
+  const variant = none || (!!row?.variant && 'This is a variant, not a prim');
+  const composed = variant || ((!prim || info === null) && 'This prim is not part of the composed scene');
+  const inside = variant || (info?.proxy && 'This prim is part of an instance. Edit it in a layer that it comes from.');
+  /** For what goes into the layer that gets the edits. */
+  const locked = none || (!place ? NO_PLACE : !place.layer && info?.locked);
+  const whole = inside || (!selectedPrim() && NO_PLACE);
+  const parent = pasteParent();
+  return <>
+    <Entry not={row && locked} run={() => startAdding(row?.path ?? '/')}>{row ? 'Add child prim…' : 'Add prim…'}</Entry>
+    <Entry not={none || kids} run={() => void rows.expandAll(row!.path)}>Expand all below</Entry>
+    <Entry not={none || kids} run={() => rows.collapseAll(row!.path)}>Collapse all below</Entry>
+    <Entry run={() => void rows.expandAll('/')}>Expand whole hierarchy</Entry>
+    <Entry run={() => rows.collapseAll('/')}>Collapse whole hierarchy</Entry>
+    <hr />
+    <Entry not={whole} keys="Ctrl X" run={() => void cut()}>Cut</Entry>
+    <Entry not={variant} keys="Ctrl C" run={() => void copy()}>Copy</Entry>
+    <Entry not={none} run={() => void navigator.clipboard.writeText(row!.path)}>Copy path</Entry>
+    <Entry not={row && locked} keys="Ctrl V" title={`Goes ${!row || parent === '/' ? 'to the top' : `into ${parent.split('/').at(-1)}`}`}
+      run={() => void pasteFromMenu(row ? undefined : '/')}>Paste</Entry>
+    <Entry not={whole} keys="Ctrl D" run={duplicate}>Duplicate</Entry>
+    <Entry not={whole} keys="F2" run={startRename}>Rename</Entry>
+    <Entry not={whole} keys="Del" title={id && id === editedLayer.value ? `Only from ${target}` : undefined} run={remove}>Delete</Entry>
+    <hr />
+    <Entry not={composed} keys="F" run={() => viewport.frame(prim)}>Frame in view</Entry>
+    <Entry not={composed || info?.locked || (info && !info.attrs.some((a) => a.name === 'visibility') && 'Prims of this type are not visible anyway')}
+      keys="H" run={() => void toggleVisible()}>Hide or show</Entry>
+    <Entry not={composed || (payloads && !payloads.unloaded && 'There are no payloads here that are not loaded')}
+      run={() => void setLoaded(prim!, true)}>Load payloads</Entry>
+    <Entry not={composed || (payloads && !payloads.loaded && 'There are no loaded payloads here')}
+      run={() => void setLoaded(prim!, false)}>Unload payloads</Entry>
+    <hr />
+    <Entry not={variant || locked} run={() => void edit({ kind: 'metadata', ...place!, key: 'active',
+      text: String(!!row!.inactive) })}>{row?.inactive ? 'Activate' : 'Deactivate'}</Entry>
+    <Entry not={variant || (ancestors(row!.path).length > 0 && 'Only prims at the top can be the default prim') || (!placeOf(id, '/', '/') && NO_PLACE)}
+      title="The one that others get when they reference this scene" run={() => void makeDefault(row!.name)}>Make default prim</Entry>
+    <Entry not={composed || inside} title="Moves what one layer says about this prim into another layer"
+      run={() => { sending.value = { prim: prim!, from: id ? { layer: id, path: row!.path } : undefined }; }}>Send opinions to layer…</Entry>
+  </>;
+}
 
 /** The name of a row while it is being changed. */
 function NameField({ name }: { name: string }) {
@@ -46,7 +96,7 @@ function Tree({ rows }: { rows: Hierarchy }) {
   const current = id ? selectedSpec.value : selected.value;
   const scroll = useSignal(0);
   const height = useSignal(600);
-  const menu = useSignal<{ x: number; y: number; row?: PrimRow } | null>(null);
+  const menu = useSignal<{ x: number; y: number; row?: PrimRow } & About | null>(null);
   const box = useRef<HTMLDivElement>(null);
   /** The row to scroll to as soon as it is there. */
   const goal = useRef<string | null>(null);
@@ -145,16 +195,19 @@ function Tree({ rows }: { rows: Hierarchy }) {
   const openMenu = (e: MouseEvent, row?: PrimRow) => {
     e.preventDefault();
     e.stopPropagation();
-    if (row) void selectRow(row.path);
-    menu.value = { x: e.clientX, y: e.clientY, row };
+    const at = { x: e.clientX, y: e.clientY, row };
+    menu.value = at;
+    if (!row) return;
+    // What can be done with it takes a moment to find out.
+    void selectRow(row.path).then(async () => {
+      const prim = selected.value;
+      const [about, payloads] = prim ? await Promise.all([usd.primInfo(prim, time.value), usd.payloadsBelow(prim)]) : [null];
+      if (menu.value === at) menu.value = { ...at, about, payloads };
+    });
   };
-  const frame = () => { if (selected.value) viewport.frame(selected.value); };
 
   const first = Math.max(0, Math.floor(scroll.value / ROW) - 8);
   const last = Math.min(lines.length, first + Math.ceil(height.value / ROW) + 16);
-  const row = menu.value?.row;
-  const about = row && selectedPrim();
-  const place = row && placeOf(id, row.path, selected.value);
   return (
     <>
       <label class="search">
@@ -205,42 +258,10 @@ function Tree({ rows }: { rows: Hierarchy }) {
             </div>
           ))}
         </div>
-        {!lines.length && <p class="hint">
-          {rows.layer ? 'This layer doesn’t author any prims.' : 'The stage is empty.'}</p>}
         <div class="add"><button class="button" aria-label="Add a prim" onClick={(e) => { e.stopPropagation(); startAdding(); }}>Add…</button></div>
       </Scroll>
       {menu.value && <ContextMenu x={menu.value.x} y={menu.value.y} close={() => { menu.value = null; }}>
-        {row ? <>
-          <button disabled={!place} onClick={() => startAdding(row.path)}>Add child prim…</button>
-          <hr />
-          <button disabled={!about} onClick={() => void cut()}>Cut <kbd>Ctrl X</kbd></button>
-          <button disabled={!!row.variant} onClick={() => void copy()}>Copy <kbd>Ctrl C</kbd></button>
-          <button disabled={!place} onClick={() => void pasteFromMenu()}>Paste {nameOf(pasteParent())} <kbd>Ctrl V</kbd></button>
-          <button disabled={!about} onClick={duplicate}>Duplicate <kbd>Ctrl D</kbd></button>
-          <button disabled={!about} onClick={startRename}>Rename <kbd>F2</kbd></button>
-          <button disabled={!about} onClick={remove}>{id && id === editedLayer.value
-            ? `Remove from ${layerNames.value.get(id)}` : 'Delete'} <kbd>Del</kbd></button>
-          <hr />
-          <button disabled={!selected.value} onClick={() => void toggleVisible()}>Hide or show <kbd>H</kbd></button>
-          <button disabled={!place} onClick={() => void edit({ kind: 'metadata', ...place!, key: 'active',
-            text: String(!!row.inactive) })}>{row.inactive ? 'Activate' : 'Deactivate'}</button>
-          <button disabled={ancestors(row.path).length > 0 || !placeOf(id, '/', '/')} title="The one that others get when they reference this scene"
-            onClick={() => void makeDefault(row.name)}>Make default prim</button>
-          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, true)}>Load payloads</button>
-          <button disabled={!selected.value} onClick={() => void setLoaded(selected.value!, false)}>Unload payloads</button>
-          <hr />
-          <button disabled={!selected.value} onClick={frame}>Frame in view <kbd>F</kbd></button>
-          <button onClick={() => void navigator.clipboard.writeText(row.path)}>Copy path</button>
-          <hr />
-          <button disabled={!row.kids} onClick={() => void rows.expandAll(row.path)}>Expand all below</button>
-          <button disabled={!row.kids} onClick={() => rows.collapseAll(row.path)}>Collapse all below</button>
-        </> : <>
-          <button onClick={() => startAdding('/')}>Add prim…</button>
-          <button onClick={() => void pasteFromMenu('/')}>Paste at the top</button>
-          <hr />
-        </>}
-        <button onClick={() => void rows.expandAll('/')}>Expand whole hierarchy</button>
-        <button onClick={() => rows.collapseAll('/')}>Collapse whole hierarchy</button>
+        <PrimMenu rows={rows} {...menu.value} />
       </ContextMenu>}
     </>
   );

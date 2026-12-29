@@ -5,16 +5,16 @@ import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import {
   fileName, focusLayer, hierarchy, layer, layerColors, layerNames, layers, phase, playing, revision, say, selected, selectedSpec,
-  selectRow, setLoaded, shortPath, stage, time,
+  selectRow, setLoaded, shortPath, time,
 } from '../app';
 import { usd } from '../core/client';
 import { isUnder } from '../core/paths';
 import type { AttrInfo, LayerNode, ListEdit, ListItem, Meta, MetaValue, PrimInfo, PropertyInfo, ReferenceKind, RelInfo } from '../core/types';
 import { edit, editedLayer, placeOf, setVariantTarget, type Place } from '../edits';
-import { addingMetadata, addingProperty, addingVariant, addTarget, applying, dragged, foldedMeta, foldMeta, referring, targeting } from '../prims';
+import { addingMetadata, addingProperty, addingVariant, addTarget, applying, dragged, foldedMeta, foldMeta, NO_PLACE, referring, sending, targeting } from '../prims';
 import { Icon, primIcon } from './icons';
 import { METADATA, PROPERTIES, TYPES } from './metadataDocs';
-import { MenuButton, showMenu } from './Popups';
+import { Entry, MenuButton, showMenu } from './Popups';
 import { Scroll } from './Scroll';
 import { explained } from './Tip';
 import { Shown, ValueEditor } from './ValueEditor';
@@ -110,7 +110,7 @@ function Targets({ name, targets, on, isRelationship, authored, passedOn }: {
 }
 
 /** An entry of a list. A path without a file is in the layer itself. */
-function Item({ item: i, layer: id }: { item: ListItem; layer?: string | null }) {
+function ListEntry({ item: i, layer: id }: { item: ListItem; layer?: string | null }) {
   const shift = [i.offset && `offset ${i.offset}`, i.scale && `scale ${i.scale}`].filter(Boolean).join(', ');
   const inside = i.layer ?? (i.asset ? null : id);
   return <>
@@ -129,7 +129,7 @@ function ListView({ list, layer: id, composed }: { list: ListEdit; layer?: strin
     <ul class="list-edit">
       {list.map(({ op, items }) => <li key={op}>
         {!composed && <small title={op === 'explicit' ? 'Replaces the whole list, whatever weaker layers say' : undefined}>{op} </small>}
-        {items.length ? <ul>{items.map((i, n) => <li key={n}><Item item={i} layer={id} /></li>)}</ul> : <span class="value none">empty</span>}
+        {items.length ? <ul>{items.map((i, n) => <li key={n}><ListEntry item={i} layer={id} /></li>)}</ul> : <span class="value none">empty</span>}
       </li>)}
     </ul>
   );
@@ -181,12 +181,17 @@ const META_OPTIONS: Record<string, string[]> = { upAxis: ['Y', 'Z'],
   kind: ['assembly', 'group', 'component', 'subcomponent'] };
 
 /** A piece of metadata, or a dictionary with more of them. */
-interface Entry { key: string; name: string; meta?: Meta; entries?: Entry[] }
+interface Item { key: string; name: string; meta?: Meta; entries?: Item[] }
+
+const READ_ONLY = 'This cannot be edited in here';
+/** Why something cannot be removed from the layer that gets the edits. */
+const notOwn = (on: Place | null | undefined, own: boolean) => !on ? READ_ONLY
+  : !own && `${layerNames.value.get(editedLayer.value ?? '')}, where edits go, says nothing about it`;
 
 /** Puts "customData:a:b" into a dictionary "a" in "customData". */
-function nested(items: Meta[]): Entry[] {
-  const top: Entry[] = [];
-  const inside = (key: string, value: Exclude<MetaValue, string>, layer?: string): Entry[] =>
+function nested(items: Meta[]): Item[] {
+  const top: Item[] = [];
+  const inside = (key: string, value: Exclude<MetaValue, string>, layer?: string): Item[] =>
     Object.entries(value).map(([name, v]) => {
       const at = `${key}:${name}`;
       return typeof v === 'string' ? { key: at, name, meta: { key: at, value: v, layer } } : { key: at, name, entries: inside(at, v, layer) };
@@ -207,19 +212,32 @@ function nested(items: Meta[]): Entry[] {
   }
   return top;
 }
-const leaves = (e: Entry): Meta[] => e.entries ? [...e.meta ? [e.meta] : [], ...e.entries.flatMap(leaves)] : [e.meta!];
+const leaves = (e: Item): Meta[] => e.entries ? [...e.meta ? [e.meta] : [], ...e.entries.flatMap(leaves)] : [e.meta!];
 
 /**
  * @param on what the metadata belongs to, if it can be changed.
+ * @param prim the composed prim that it is about, if there is one.
  * @param prop the property of it that this is about, if any.
  * @param name what it belongs to, in the words of the user.
  */
-function Metadata({ items, on, prop, layer: id, name }: {
-  items: Meta[]; on?: Place | null; prop?: string; layer?: string | null; name: string;
+function Metadata({ items, on, prim, prop, layer: id, name }: {
+  items: Meta[]; on?: Place | null; prim?: string | null; prop?: string; layer?: string | null; name: string;
 }) {
-  const row = ({ key, name: label, meta: m, entries }: Entry, depth: number): ComponentChildren => {
+  const field = (key: string) => key.split(':')[0];
+  const menu = ({ key, toggle, open, add, value, own }: { key: string; toggle?: () => void; open?: boolean; add?: () => void; value?: MetaValue; own: boolean }) =>
+    (e: MouseEvent) => showMenu(e, <>
+      <Entry not={!toggle && 'Only dictionaries have entries'} run={toggle!}>{open ? 'Collapse' : 'Expand'}</Entry>
+      <Entry not={!toggle ? 'Only dictionaries have entries' : !add && (on ? 'This is not a dictionary of its own' : READ_ONLY)} run={add!}>Add entry…</Entry>
+      <hr />
+      <Entry run={() => copy(key)}>Copy name</Entry>
+      <Entry not={typeof value !== 'string' && 'Only single values can be copied'} run={() => copy(value as string)}>Copy value</Entry>
+      <hr />
+      <Entry not={!prim ? 'Metadata of the scene only counts in its root layer' : prop && 'Send the whole property instead'}
+        run={() => { sending.value = { prim: prim!, items: [field(key)], from: id ? { layer: id, path: on?.prim ?? prim! } : undefined }; }}>Send opinion to layer…</Entry>
+      <Entry not={notOwn(on, own)} run={() => void edit({ kind: 'removeMetadata', ...on!, prop, key })}>Remove</Entry>
+    </>);
+  const row = ({ key, name: label, meta: m, entries }: Item, depth: number): ComponentChildren => {
     const remove = () => void edit({ kind: 'removeMetadata', ...on!, prop, key });
-    const target = layerNames.value.get(editedLayer.value ?? '');
     const docs = depth ? undefined : () => METADATA[key] ?? '';
     if (entries) {
       const all = leaves({ key, name: label, meta: m, entries });
@@ -231,14 +249,7 @@ function Metadata({ items, on, prop, layer: id, name }: {
       return [
         <Line key={key} name={label} id={key} kind="dictionary" docs={docs} depth={depth} from={from.size === 1 ? [...from][0] : undefined}
           open={open} toggle={toggle} remove={!!on && own && { what: key, run: remove }}
-          menu={(e) => showMenu(e, <>
-            <button onClick={toggle}>{open ? 'Collapse' : 'Expand'}</button>
-            <button disabled={!add} onClick={() => add && add()}>Add entry…</button>
-            <hr />
-            <button onClick={() => copy(key)}>Copy name</button>
-            <hr />
-            <button disabled={!on || !own} onClick={remove}>Remove from {target}</button>
-          </>)}>
+          menu={menu({ key, toggle, open, add: add || undefined, value: undefined, own })}>
           <button class="fold-dict" aria-label={`${open ? 'Collapse' : 'Expand'} ${key}`} onClick={toggle}>
             <span class={`fold ${open ? 'open' : ''}`}><Icon name="chevron" /></span>
             {entries.length} {entries.length === 1 ? 'entry' : 'entries'}</button>
@@ -249,13 +260,7 @@ function Metadata({ items, on, prop, layer: id, name }: {
     const schemas = key === 'apiSchemas' && !prop && on ? () => { applying.value = { on, name }; } : undefined;
     return (
       <Line key={key} name={label} id={key} kind={m!.type === 'raw' ? undefined : m!.type} docs={docs} depth={depth} from={m!.layer}
-        menu={(e) => showMenu(e, <>
-          <button onClick={() => copy(key)}>Copy name</button>
-          <button disabled={typeof m!.value !== 'string'} onClick={() => copy(m!.value as string)}>Copy value</button>
-          {schemas && <button onClick={schemas}>Edit…</button>}
-          <hr />
-          <button disabled={!on || !m!.own} onClick={remove}>Remove from {target}</button>
-        </>)}
+        menu={menu({ key, value: m!.value, own: !!m!.own })}
         remove={!!on && m!.own && { what: key, run: remove }}>
         {m!.list ? <ListView list={m!.list} layer={m!.layer ?? id} composed={!id} />
           : on && m!.type && typeof m!.value === 'string'
@@ -277,15 +282,14 @@ function AddMetadata({ items, on, prop, of, name }: {
 }) {
   const all = of === 'attribute' ? ATTRIBUTE_META : of ? { ...prop!.startsWith('material:binding') && { bindMaterialAs: 'strongerThanDescendants' }, ...RELATIONSHIP_META }
     : on.prim === '/' ? STAGE_META : PRIM_META;
-  const schemas = !prop && on.prim !== '/' && !items.some((m) => m.key === 'apiSchemas');
-  const left = Object.keys(all).filter((k) => !items.some((m) => m.key === k));
+  const there = (key: string) => items.some((m) => m.key === key) && 'It is there already';
   return (
     <div class="add metadata"><MenuButton label="Add…">
-      {left.map((key) => <button key={key} onClick={() => void edit({ kind: 'metadata', ...on, prop, key,
-        text: key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key] })}>{key}</button>)}
-      {schemas && <button onClick={() => { applying.value = { on, name }; }}>apiSchemas…</button>}
-      {(left.length > 0 || schemas) && <hr />}
-      <button onClick={() => { addingMetadata.value = { on, prop, name }; }}>Custom…</button>
+      {Object.keys(all).map((key) => <Entry key={key} not={there(key)} run={() => void edit({ kind: 'metadata', ...on, prop, key,
+        text: key === 'defaultPrim' ? hierarchy.value?.lines[0]?.row.name ?? '' : all[key] })}>{key}</Entry>)}
+      {!prop && on.prim !== '/' && <Entry not={there('apiSchemas')} run={() => { applying.value = { on, name }; }}>apiSchemas…</Entry>}
+      <hr />
+      <Entry run={() => { addingMetadata.value = { on, prop, name }; }}>Custom…</Entry>
     </MenuButton></div>
   );
 }
@@ -305,7 +309,6 @@ const ARCS: Record<ReferenceKind, [name: string, docs: string]> = {
 /** What a prim brings in from other files and prims, and from where that is asked for. */
 function References({ info, on }: { info: PrimInfo; on: Place | null }) {
   const count = info.references.reduce((n, r) => n + r.list.reduce((m, l) => m + l.items.length, 0), 0);
-  if (!count && !on) return null;
   return (
     <Section title="References" count={count} aside={info.payloads &&
       <button class="aside" title="With everything below it. This does not change the files."
@@ -317,7 +320,7 @@ function References({ info, on }: { info: PrimInfo; on: Place | null }) {
           docs={() => docs}
           remove={!!on && r.own && { what: `this ${name}`,
             run: () => void edit({ kind: 'removeReference', ...on, list: r.kind, op, index }) }}>
-          <div class="reference"><Item item={item} layer={r.in} />{!item.asset && !item.path && <span class="value none">nothing</span>}</div>
+          <div class="reference"><ListEntry item={item} layer={r.in} />{!item.asset && !item.path && <span class="value none">nothing</span>}</div>
         </Line>;
       })))}</div>
       {on && <div class="add"><button class="button" onClick={() => { referring.value = { on, name: info.name }; }}>Add…</button></div>}
@@ -367,7 +370,6 @@ function PropertyDetails({ prim, name, on, of }: { prim: string; name: string; o
           ))}
         </ol>
       </>}
-      {info.stack.length === 0 && <p class="hint">Not set in any layer. This is the schema's default.</p>}
       {(info.metadata.length > 0 || on) && <h4>Metadata</h4>}
       <Metadata items={info.metadata} on={on} prop={name} name={name} />
       {on && <AddMetadata items={info.metadata} on={on} prop={name} of={of} name={name} />}
@@ -376,8 +378,9 @@ function PropertyDetails({ prim, name, on, of }: { prim: string; name: string; o
 }
 
 /** @param on what an edit is about, if the prim can be changed. */
-function PropertyRow({ prim, id, on, attr, rel, material }: {
-  prim: string; id: string | null; on: Place | null; attr?: AttrInfo; rel?: RelInfo;
+function PropertyRow({ prim, composed, id, on, attr, rel, material }: {
+  prim: string; /** The prim in the scene that it is about, if there is one. */ composed: string | null;
+  id: string | null; on: Place | null; attr?: AttrInfo; rel?: RelInfo;
   /** The material that the prim ends up with, for the property that says so. */
   material?: PrimInfo['material'];
 }) {
@@ -391,20 +394,20 @@ function PropertyRow({ prim, id, on, attr, rel, material }: {
   const meta = ((attr ?? rel)?.metadata ?? []).filter((m) => m.key !== 'timeSamples');
   const own = !!on && !!(attr ?? rel)?.own;
   const remove = () => void edit({ kind: 'removeValue', ...on!, name });
-  const now = Number.isNaN(time.value) ? stage.value?.start ?? 0 : time.value;
+  const unset = !authored && 'No layer says anything about it. This is the default of its schema.';
   const menu = (e: MouseEvent) => showMenu(e, <>
-    <button onClick={toggle}>{open.value ? 'Hide details' : 'Show details'}</button>
+    <Entry run={toggle}>{open.value ? 'Hide details' : 'Show details'}</Entry>
+    <Entry not={id ? 'You are looking at that layer' : unset} title={from && `Goes to ${layerNames.value.get(from)}`} run={() => void focusLayer(from!)}>Show the layer that sets it</Entry>
     <hr />
-    <button onClick={() => copy(name)}>Copy name</button>
-    <button onClick={() => copy(`${prim}.${name}`)}>Copy path</button>
-    {attr && <button disabled={!on || !attr.value} onClick={() => void edit({ kind: 'key', ...on!, name, time: now })}>Add a key at {+now.toFixed(3)}</button>}
-    <button disabled={!attr?.value && !targets?.length} onClick={async () => copy(!attr ? targets!.join('\n')
-      : (await usd.valueText(id, prim, name, id ? NaN : time.value)) ?? attr.value ?? '')}>Copy value</button>
+    <Entry run={() => copy(name)}>Copy name</Entry>
+    <Entry run={() => copy(`${prim}.${name}`)}>Copy path</Entry>
+    <Entry not={!attr?.value && !targets?.length && 'It has no value'} run={async () => copy(!attr ? targets!.join('\n')
+      : (await usd.valueText(id, prim, name, id ? NaN : time.value)) ?? attr.value ?? '')}>Copy value</Entry>
     <hr />
-    <button disabled={!from || !!id} onClick={() => void focusLayer(from!)}>{from && !id ? `Show ${layerNames.value.get(from)}, which sets it` : 'Show the layer that sets it'}</button>
-    <button disabled={!on} onClick={() => { addingMetadata.value = { on: on!, prop: name, name }; }}>Add metadata…</button>
-    <hr />
-    <button disabled={!own} onClick={remove}>Remove from {layerNames.value.get(editedLayer.value ?? '')}</button>
+    <Entry not={!on && READ_ONLY} run={() => { addingMetadata.value = { on: on!, prop: name, name }; }}>Add metadata…</Entry>
+    <Entry not={composed ? unset : 'This prim is not part of the composed scene'} title="Moves what one layer says about it into another layer"
+      run={() => { sending.value = { prim: composed!, items: [`.${name}`], from: id ? { layer: id, path: prim } : undefined }; }}>Send opinion to layer…</Entry>
+    <Entry not={notOwn(on, own)} title={`Only from ${layerNames.value.get(editedLayer.value ?? '')}`} run={remove}>Remove</Entry>
   </>);
   return (
     <div class="prop">
@@ -433,7 +436,7 @@ function PropertyRow({ prim, id, on, attr, rel, material }: {
 /** Whether to list properties that no layer sets. Stays from one prim to the next. */
 const withDefaults = signal(false);
 
-function Properties({ info, id, on }: { info: PrimInfo; id: string | null; on: Place | null }) {
+function Properties({ info, prim, id, on }: { info: PrimInfo; prim: string | null; id: string | null; on: Place | null }) {
   const filter = useSignal('');
   // What one can see is what one may want to give a material.
   const needsMaterial = !!info.material?.path || primIcon(info.type) === 'mesh';
@@ -444,7 +447,6 @@ function Properties({ info, id, on }: { info: PrimInfo; id: string | null; on: P
   const q = filter.value.toLowerCase();
   const shown = props.filter((p) => (withDefaults.value || id || p.usual) && p.name.toLowerCase().includes(q));
   const hidden = props.filter((p) => !p.usual).length;
-  if (!props.length && !on) return null;
   return (
     <Section title="Properties" count={shown.length} aside={!id && hidden > 0 &&
       <button class="aside" onClick={(e) => {
@@ -453,7 +455,7 @@ function Properties({ info, id, on }: { info: PrimInfo; id: string | null; on: P
       }}>{withDefaults.value ? 'hide' : 'show'} {hidden} {hidden === 1 ? 'default' : 'defaults'}</button>}>
       {props.length > 8 && <input class="filter" type="search" placeholder="Filter properties"
         value={filter.value} onInput={(e) => { filter.value = e.currentTarget.value; }} />}
-      <div class="lines">{shown.map((p) => <PropertyRow key={p.name} prim={info.path} id={id} on={on}
+      <div class="lines">{shown.map((p) => <PropertyRow key={p.name} prim={info.path} composed={prim} id={id} on={on}
         material={p.name === 'material:binding' ? info.material : undefined}
         attr={'attr' in p ? p.attr : undefined} rel={'rel' in p ? p.rel : undefined} />)}</div>
       {on && <div class="add"><button class="button" onClick={() => { addingProperty.value = { on, name: info.name }; }}>Add…</button></div>}
@@ -518,9 +520,11 @@ function Details() {
     p.visible === false && 'hidden', p.instance && 'instance', p.proxy && 'instance proxy',
     p.purpose && p.purpose !== 'default' && p.purpose, p.kind].filter(Boolean) as string[];
   const add = on && !apart ? on : null;
+  /** Why nothing can be added to the prim. */
+  const fixed = isRoot ? 'Select a prim for this' : !on && (p.locked ?? NO_PLACE);
   const variant = layers.value?.inVariant, inside = !id && variant && isUnder(p.path, variant.prim) ? variant : null;
   const name = isRoot ? (id ? layerNames.value.get(id)! : fileName.value) : p.name || p.path;
-  // Where there are some, they come first, as they decide about all the rest.
+  // They come first, as they decide about all the rest.
   const variants = <Section title="Variants" count={p.variants?.length ?? 0}>
     <div class="lines">{p.variants?.map((v) => (
       <Line key={v.set} name={v.set} kind="variant set">
@@ -538,15 +542,16 @@ function Details() {
   </Section>;
   return (
     <Scroll onContextMenu={(e) => showMenu(e, <>
-      <button disabled={isRoot} onClick={() => copy(p.path)}>Copy path</button>
+      <Entry not={isRoot && 'Select a prim for this'} run={() => copy(p.path)}>Copy path</Entry>
       <hr />
-      <button disabled={!on || isRoot} onClick={() => { addingProperty.value = { on: on!, name }; }}>Add property…</button>
-      <button disabled={!on || isRoot} onClick={() => { referring.value = { on: on!, name }; }}>Add reference…</button>
-      <button disabled={!on || isRoot} onClick={() => { addingVariant.value = { on: on!, name, sets: p.variants?.map((v) => v.set) ?? [] }; }}>Add variant…</button>
-      <button disabled={!on || isRoot} onClick={() => { applying.value = { on: on!, name }; }}>Edit schemas…</button>
-      <button disabled={!add} onClick={() => { addingMetadata.value = { on: add!, name }; }}>Add metadata…</button>
-      {!id && !isRoot && <><hr />
-        <button onClick={() => { withDefaults.value = !withDefaults.value; }}>{withDefaults.value ? 'Hide' : 'Show'} properties at their defaults</button></>}
+      <Entry not={fixed} run={() => { addingVariant.value = { on: on!, name, sets: p.variants?.map((v) => v.set) ?? [] }; }}>Add variant…</Entry>
+      <Entry not={fixed} run={() => { addingProperty.value = { on: on!, name }; }}>Add property…</Entry>
+      <Entry not={fixed} run={() => { referring.value = { on: on!, name }; }}>Add reference…</Entry>
+      <Entry not={!add && (p.locked ?? (apart && on ? 'Edits go to another layer' : NO_PLACE))} run={() => { addingMetadata.value = { on: add!, name }; }}>Add metadata…</Entry>
+      <Entry not={fixed} run={() => { applying.value = { on: on!, name }; }}>Edit schemas…</Entry>
+      <hr />
+      <Entry not={(id && 'A single layer has no defaults') || (isRoot && 'Select a prim for this')}
+        run={() => { withDefaults.value = !withDefaults.value; }}>{withDefaults.value ? 'Hide' : 'Show'} properties at their defaults</Entry>
     </>)}>
       <header>
         <Icon name={isRoot ? 'stack' : primIcon(p.type)} />
@@ -567,18 +572,16 @@ function Details() {
 
       {id && isRoot && <Sublayers id={id} />}
 
-      {!!p.variants?.length && variants}
+      {!isRoot && variants}
 
-      {!isRoot && <Properties key={`${id}${p.path}`} info={p} id={id} on={on} />}
+      {!isRoot && <Properties key={`${id}${p.path}`} info={p} prim={id ? info.prim : p.path} id={id} on={on} />}
 
       {!isRoot && <References key={`refs${id}${p.path}`} info={p} on={on} />}
 
-      {!isRoot && on && !p.variants?.length && variants}
-
-      {(p.metadata.length > 0 || add) && <Section title="Metadata" count={nested(p.metadata).length}>
-        <Metadata items={p.metadata} on={on} layer={id} name={name} />
+      <Section title="Metadata" count={nested(p.metadata).length}>
+        <Metadata items={p.metadata} on={on} prim={isRoot ? null : id ? info.prim : p.path} layer={id} name={name} />
         {add && <AddMetadata items={p.metadata} on={add} name={name} />}
-      </Section>}
+      </Section>
 
       {!!p.stack?.length && <Section title="Composed from" count={p.stack.length}>
         <ol class="opinions">

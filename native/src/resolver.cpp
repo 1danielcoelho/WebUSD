@@ -7,6 +7,8 @@
 // a miss, and the page finds the file and opens the stage again.
 #include "core.h"
 
+#include "pxr/base/tf/pathUtils.h"
+#include "pxr/base/tf/stringUtils.h"
 #include "pxr/usd/ar/asset.h"
 #include "pxr/usd/ar/defaultResolver.h"
 #include "pxr/usd/ar/defineResolver.h"
@@ -36,6 +38,7 @@ EM_ASYNC_JS(int, diskFetch, (const char* path), {
 static std::set<std::string> gMisses;
 bool gMayWait = false;
 bool gInScript = false;
+bool gAssumeFiles = false;
 
 std::vector<std::string> takeMisses() {
     std::vector<std::string> out(gMisses.begin(), gMisses.end());
@@ -54,6 +57,11 @@ static std::string toPosix(std::string p) {
     if (p.size() > 2 && isalpha((unsigned char)p[0]) && p[1] == ':' && p[2] == '/')
         p.insert(0, "/");
     return p;
+}
+
+static bool isLayer(const std::string& path) {
+    const std::string ext = TfStringToLower(TfGetExtension(path));
+    return ext == "usd" || ext == "usda" || ext == "usdc" || ext == "usdz";
 }
 
 namespace {
@@ -91,6 +99,7 @@ protected:
         const std::string p = toPosix(path);
         ArResolvedPath found = ArDefaultResolver::_Resolve(p);
         if (found || p.empty()) return found;
+        if (gAssumeFiles && !isLayer(p)) return ArResolvedPath(p);
         if (gMayWait && !diskKnows(p.c_str()) && diskFetch(p.c_str()))
             found = ArDefaultResolver::_Resolve(p);
         if (!found) gMisses.insert(p);

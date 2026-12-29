@@ -7,8 +7,9 @@ import {
 import type { LayerNode } from '../core/types';
 import { chooseTarget, edit, editedLayer, isEditable } from '../edits';
 import { layering } from '../prims';
+import { save, saveLayerAs, unsaved } from '../saving';
 import { Icon } from './icons';
-import { showMenu } from './Popups';
+import { Entry, showMenu } from './Popups';
 import { Unsaved } from './Save';
 import { Scroll } from './Scroll';
 
@@ -56,28 +57,33 @@ interface Slot { parent: string; index: number }
 
 function openMenu(e: MouseEvent, node?: LayerNode, isRoot = false, slot?: Slot) {
   const all = [...layers.value!.stack, ...referenced.value];
-  const why = node && lockOf(node);
+  const none = !node && 'Click on a layer with the right button for this';
+  const lock = none || lockOf(node!);
+  const gone = none || (node!.missing && 'This layer was not found');
+  const name = node ? nameOf(node) : '', parent = slot && layerNames.value.get(slot.parent);
+  const listed = none || (isRoot ? 'The scene is made of this layer' : !slot ? (node!.anonymous ? 'The session layer always comes along with the scene'
+    : 'This layer comes from a reference. Only sublayers can be changed here')
+    : !isEditable(slot.parent) && `${parent} lists it, and cannot be edited`);
+  const kids = !node?.children.length && 'There are no layers below it';
   showMenu(e, <>
-    {node && <>
-      <button disabled={!!why || editedLayer.value === node.id} title={why}
-        onClick={() => void chooseTarget(node.id)}>Send edits here</button>
-      <button disabled={isRoot || node.missing} title={isRoot ? ROOT_STAYS : undefined}
-        onClick={() => void setMuted(node.id, !node.muted)}>{node.muted ? 'Unmute' : 'Mute'}</button>
-      <hr />
-      <button disabled={!!why} title={why} onClick={() => { layering.value = { parent: node.id, index: 0 }; }}>Add sublayer…</button>
-      <button disabled={!slot || !isEditable(slot.parent)} onClick={() => { layering.value = { ...slot!,
-        times: { name: nameOf(node), offset: node.ownOffset ?? 0, scale: node.ownScale ?? 1 } }; }}>Offset and scale times…</button>
-      <button disabled={!slot || !isEditable(slot.parent)} title={isRoot ? 'The scene is made of this layer' : slot ? 'Does not delete its file' : undefined}
-        onClick={() => removeLayer(slot!)}>Remove{slot && ` from ${layerNames.value.get(slot.parent)}`}</button>
-      <hr />
-      <button disabled={!node.children.length} onClick={() => fold(foldable([node]), false)}>Expand all below</button>
-      <button disabled={!node.children.length} onClick={() => fold(foldable([node]), true)}>Collapse all below</button>
-      <hr />
-    </>}
-    <button onClick={() => fold(foldable(all), false)}>Expand all layers</button>
-    <button onClick={() => fold(foldable(all), true)}>Collapse all layers</button>
-    {node && !node.anonymous && <><hr />
-      <button onClick={() => void navigator.clipboard.writeText(shortPath(node.id))}>Copy path</button></>}
+    <Entry not={lock || (editedLayer.value === node!.id && 'Edits go to this layer already')} run={() => void chooseTarget(node!.id)}>Send edits here</Entry>
+    <Entry not={gone || (isRoot && ROOT_STAYS)} run={() => void setMuted(node!.id, !node!.muted)}>{node?.muted ? 'Unmute' : 'Mute'}</Entry>
+    <hr />
+    <Entry not={lock || (node!.anonymous ? 'This layer is only in memory. Use “Save as…” to put it into a file'
+      : !unsaved.value.includes(node!.id) && 'Nothing in it has changed since it was saved')} run={() => void save(node!.id)}>Save</Entry>
+    <Entry not={gone || (node!.muted && 'This layer is not in use')} title="Writes a copy of the layer into another file"
+      run={() => void saveLayerAs(node!.id, slot && isEditable(slot.parent) ? slot : undefined)}>Save as…</Entry>
+    <Entry not={none || (node!.anonymous && 'This layer has no file')} run={() => void navigator.clipboard.writeText(shortPath(node!.id))}>Copy path</Entry>
+    <hr />
+    <Entry not={lock} run={() => { layering.value = { parent: node!.id, index: 0 }; }}>Add sublayer…</Entry>
+    <Entry not={listed} run={() => { layering.value = { ...slot!,
+      times: { name, offset: node!.ownOffset ?? 0, scale: node!.ownScale ?? 1 } }; }}>Offset and scale times…</Entry>
+    <Entry not={listed} title={`Takes it out of ${parent}. Its file stays`} run={() => removeLayer(slot!)}>Remove</Entry>
+    <hr />
+    <Entry not={none || kids} run={() => fold(foldable([node!]), false)}>Expand all below</Entry>
+    <Entry not={none || kids} run={() => fold(foldable([node!]), true)}>Collapse all below</Entry>
+    <Entry run={() => fold(foldable(all), false)}>Expand all layers</Entry>
+    <Entry run={() => fold(foldable(all), true)}>Collapse all layers</Entry>
   </>);
 }
 const ROOT_STAYS = 'USD cannot mute the root layer of a stage. Its sublayers can be muted one by one.';

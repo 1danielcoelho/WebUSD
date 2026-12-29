@@ -71,5 +71,8 @@ extern bool gMayWait;
 /// Set while a script runs. Its files would only end up in memory, so it may not write any.
 extern bool gInScript;
 
+/// Set while files other than layers count as found. Only the page knows about those.
+extern bool gAssumeFiles;
+
 /// Takes the paths USD asked for and did not find since the last call.
 std::vector<std::string> takeMisses();

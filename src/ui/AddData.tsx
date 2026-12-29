@@ -42,11 +42,13 @@ function TypePicker({ types, value, set, hint }: { types: string[]; value: strin
 }
 
 /** A dialog for something that has a name, a type and a value. Stays open for as long as USD does not accept it. */
-export function Form({ title, accept, ready, make, close, children }: {
+export function Form({ title, accept, ready, why, make, close, children }: {
   title: string;
   /** The label of the button. */
   accept?: string;
-  ready: boolean; make: () => Edit; close: () => void; children: ComponentChildren;
+  ready: boolean;
+  /** Why it cannot be done at all. */
+  why?: string; make: () => Edit; close: () => void; children: ComponentChildren;
 }) {
   const error = useSignal('');
   return (
@@ -59,7 +61,7 @@ export function Form({ title, accept, ready, make, close, children }: {
         else error.value = result.error ?? 'USD did not accept this.';
       }}>
         {children}
-        <p class="error" role="alert">{error.value}</p>
+        <p class="error" role="alert">{error.value || why}</p>
         <div class="buttons">
           <button type="button" onClick={close}>Cancel</button>
           <button class="primary" disabled={!ready}>{accept ?? `Add to ${layerNames.value.get(editedLayer.value ?? '')}`}</button>

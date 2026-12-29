@@ -104,12 +104,39 @@ export type Edit =
   | { kind: 'targets'; layer: string | null; prim: string; name: string; targets: string[] }
   /** Without a material, says that there is none, whatever weaker layers say. */
   | { kind: 'bind'; layer: null; prim: string; material: string; purpose: string }
+  /**
+   * Moves what one layer says about a composed prim into another one, or copies it. See Sites
+   * for where that can be. `items` are ".radius" for a property and "kind" for metadata. With
+   * `below`, it is everything about the prim and those below it.
+   */
+  | { kind: 'send'; prim: string; from: Place; to: Place; items: string[]; below: boolean; keep: boolean }
+  /** Puts another layer in the place of a sublayer. */
+  | { kind: 'swapSublayer'; layer: string; index: number; path: string }
+  /** Repairs all that checking the scene found of one kind. */
+  | { kind: 'fix'; name: string }
   /** Makes a whole layer say what the text does. */
   | { kind: 'text'; layer: string; text: string }
   | { kind: 'undo' }
   /** Goes to the state right after a step, or before all of them for 0. */
   | { kind: 'jump'; step: number }
   | { kind: 'redo' };
+
+/** A prim in a layer. */
+export interface Place { layer: string; path: string }
+/** Where opinions about a composed prim are or could go, strongest first. */
+export interface Sites {
+  /** Why there are none. */
+  why?: string;
+  sites: (Place & {
+    /** Whether the layer is one of the scene itself. All others are referenced. */
+    local: boolean;
+    /** It lies inside of a .usdz. */
+    locked: boolean;
+    /** Whether it says something about prims below this one, or has variants of it. */
+    below: boolean;
+    items: string[];
+  })[];
+}
 
 export interface EditResult {
   ok: boolean;
@@ -467,6 +494,25 @@ export interface Statistics {
   most: { path: string; count: number }[];
   /** How long it took to count. */
   ms: number;
+}
+
+/** What checking the scene has found so far. All but the first two are only there at the end. */
+export interface Findings {
+  /** How many prims it has looked at, and how many there are. */
+  done: number;
+  total: number;
+  groups?: FindingGroup[];
+}
+export interface FindingGroup {
+  /** The rule of USD that it comes from, such as "usdGeomValidators:StageMetadataChecker". */
+  rule: string;
+  /** What it found, such as "MissingDefaultPrim". */
+  name: string;
+  docs: string;
+  level: 'error' | 'warning' | 'info';
+  count: number;
+  /** Not all of them, if there are many. The path is one of a prim or a property. */
+  first: { path: string; layer: string; text: string }[];
 }
 
 export interface Diagnostic { level: 'warning' | 'error' | 'fatal'; text: string }

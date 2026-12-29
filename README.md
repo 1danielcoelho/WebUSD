@@ -17,6 +17,9 @@ picture is drawn by a small three.js renderer and only approximates usdview.
 - Draws meshes, basic shapes, curves, points, instances, skinned meshes and blend
   shapes, with UsdPreviewSurface materials, UsdLux lights, cameras and animation.
 - *View > Stage statistics* counts what a scene is made of, and lists what is largest in it.
+- *View > Check the stage* finds mistakes by the rules of usdchecker, and files that are
+  missing. It looks at the scene as it is now, with the variants that are selected, and can
+  fix some of what it finds.
 
 Not supported yet: shaders other than the ones under *Materials* below, subdivision (the control cage is drawn), UDIMs beyond
 the first tile, NURBS, volumes, nested point instancers, and custom asset resolvers.
@@ -71,6 +74,11 @@ mentions the prim, and whatever points to it. So does dragging a prim below anot
 in the hierarchy, which also keeps it where it is in the scene. While you look at the layer with the
 pencil, deleting only takes the prim out of that one.
 
+*Send opinion to layer…* in the menu of a property, a prim or metadata moves what one layer says
+into another. Several opinions can go at once, along with everything below the prim, and they can
+also go through a reference, into the file that the prim comes from. Times and paths are changed
+to mean the same in the other layer. If a layer in between still wins, the page says so.
+
 Undo works for whatever changes a layer, because it is recorded inside of USD (see
 `native/src/history.h`). *History*, at the bottom of the window, lists all steps. A click
 on one goes back or forth to it.
@@ -80,6 +88,10 @@ folder is then saved in place, each layer in the format it has. The page asks fi
 and warns if a file was changed by something else in the meantime. Elsewhere,
 changed layers are downloaded, several of them as a .zip. USD drops `#` comments, both
 from the files that it reads and from text that you apply.
+
+The menu of a layer saves just that one, or a copy of it with *Save as…*. The scene can then use the
+copy instead, if it is inside the folder that you opened. *File > Export flattened* writes the whole
+scene into a single file.
 
 *File > Reload from disk* picks up what other programs changed, and keeps the
 selection and the view.

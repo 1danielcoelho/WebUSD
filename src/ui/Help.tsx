@@ -47,7 +47,6 @@ function Controls() {
           <Key on={['Right drag']}>Look around</Key>
           <Key on={['W', 'A', 'S', 'D']}>Fly, while the right button is held</Key>
           <Key on={['Q', 'E']}>The same, down and up. The wheel sets the speed, Shift is faster</Key>
-          <Key on={['Click']}>Select a prim, or nothing on empty space</Key>
           <Key on={['Q', 'W', 'E', 'R']}>Select only, move, rotate, scale</Key>
           <Key on={['X']}>Axes of the scene, or of the prim</Key>
           <Key on={['Ctrl']}>While moving things: in steps</Key>
@@ -63,23 +62,10 @@ function Controls() {
           <Key on={['Ctrl C', 'Ctrl X', 'Ctrl V']}>Copy, cut and paste a prim with everything below it</Key>
           <Key on={['Ctrl D']}>Duplicate the prim</Key>
           <Key on={['F2']}>Rename the prim</Key>
-          <Key on={['Drag']}>In the hierarchy: move a prim below another one. In the layers: change which ones are stronger, or what they belong to</Key>
           <Key on={['Del']}>Delete the prim</Key>
           <Key on={['Esc']}>Stop moving a prim. Or deselect the prim, then the layer</Key>
           <Key on={['`']}>Open or close the console</Key>
           <Key on={['?']}>Show this list</Key>
-        </Group>
-        <Group name="Text of a layer">
-          <Key on={['Ctrl Enter']}>Apply the changes to the layer</Key>
-          <Key on={['Ctrl F']}>Find and replace</Key>
-          <Key on={['Ctrl Z', 'Ctrl Y']}>Undo, redo what you typed</Key>
-        </Group>
-        <Group name="Console">
-          <Key on={['Enter']}>Run what you typed, or go on with a block</Key>
-          <Key on={['Shift Enter']}>Another line</Key>
-          <Key on={['Ctrl Enter']}>Run it in any case</Key>
-          <Key on={['Tab']}>Complete a name or a path</Key>
-          <Key on={['↑', '↓']}>What you typed before</Key>
         </Group>
       </div>
       <form method="dialog"><button class="primary">Close</button></form>

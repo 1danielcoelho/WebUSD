@@ -26,7 +26,7 @@ export function Menu({ label, children }: { label: ComponentChildren; children: 
     <details class="menu" ref={ref}>
       <summary>{label}</summary>
       <div class="menu-panel" onClick={(e) => {
-        if ((e.target as Element).closest('button:not([aria-haspopup])')) close();
+        if ((e.target as Element).closest('button:not([aria-haspopup], [aria-disabled=true])')) close();
       }}>{children}</div>
     </details>
   );
@@ -69,8 +69,19 @@ export function ContextMenu({ x, y, close, owner, children }: {
   }, [x, y]);
   return (
     <div class="menu-panel context" ref={ref} onContextMenu={(e) => e.preventDefault()}
-      onClick={(e) => { if ((e.target as Element).closest('button')) close(); }}>{children}</div>
+      onClick={(e) => { if ((e.target as Element).closest('button:not([aria-disabled=true])')) close(); }}>{children}</div>
   );
+}
+
+/**
+ * An entry of a menu. Menus always have the same ones, so that each is found where it was the last time.
+ * @param not why it cannot be used now, if that is so. It is gray then, and says so when the pointer rests on it.
+ */
+export function Entry({ run, not, title, keys, children }: {
+  run: () => void; not?: string | false | null; title?: string; keys?: string; children: ComponentChildren;
+}) {
+  // Not really disabled, as not all browsers explain those.
+  return <button type="button" aria-disabled={!!not} title={not || title} onClick={() => { if (!not) run(); }}>{children}{keys && <> <kbd>{keys}</kbd></>}</button>;
 }
 
 /** The menu that a click with the right button opened. */

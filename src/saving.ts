@@ -1,10 +1,10 @@
 // Puts changed layers into files: over the originals on disk where the browser
 // can, or as downloads.
 import { computed, signal } from '@preact/signals';
-import { drafts, focusLayer, inTurn, layer, layers, say, setAsText, shortPath, target } from './app';
+import { drafts, focusLayer, inTurn, layer, layerNames, layers, say, setAsText, shortPath, target } from './app';
 import { usd } from './core/client';
 import type { SaveInfo } from './core/types';
-import { applyText } from './edits';
+import { applyText, edit } from './edits';
 import { allowed, canSaveAs, saveAs, writeTo } from './files/intake';
 import type { Target } from './files/intake';
 import { fileHandle } from './files/sources';
@@ -46,22 +46,26 @@ async function lookAt(ids: string[]): Promise<SavePlan> {
   };
 }
 
-/** Saves right away if the user already agreed to it, and asks otherwise. */
-export async function save() {
+/**
+ * Saves right away if the user already agreed to it, and asks otherwise.
+ * @param only a single layer, instead of all that have changed.
+ */
+export async function save(only?: string) {
   // Take over what is being typed.
   (document.activeElement as HTMLElement | null)?.blur();
   for (const id of drafts.value.keys()) {
-    if (await applyText(id)) continue;
+    if ((only && id !== only) || (await applyText(id))) continue;
     // The user has to see what is wrong with it.
     if (layer.value !== id) await focusLayer(id);
     return setAsText(true);
   }
   await inTurn(async () => {
-    if (!unsaved.value.length) {
+    const ids = unsaved.value.filter((id) => !only || id === only);
+    if (!ids.length) {
       if (target.value) say('There is nothing to save.');
       return;
     }
-    const next = await lookAt(unsaved.value);
+    const next = await lookAt(ids);
     if (canWrite.value && agreed === target.value && !next.layers.some((l) => l.changedOnDisk)) await write(next);
     else plan.value = next;
   });
@@ -117,6 +121,34 @@ export async function download() {
     for (let i = 0; i < ids.length; ++i) await usd.markSaved(ids[i], files[i].data);
     layers.value = await usd.layers();
     say(`Downloaded ${ids.length === 1 ? name : `${ids.length} layers as ${name}`}.`);
+  });
+}
+
+/**
+ * Writes a copy of a layer into another file, and offers to use that from now on.
+ * @param slot where the layer is listed as a sublayer, if it is.
+ */
+export async function saveLayerAs(id: string, slot?: { parent: string; index: number }) {
+  if (!(await applyText(id))) return;
+  const old = layerNames.value.get(id) ?? id.split('/').at(-1)!;
+  const suggested = layers.value!.stack[0].id === id ? 'session.usda' : id.split('/').at(-1)!.replace(/\]$/, '');
+  const handle = canSaveAs ? await saveAs(suggested) : null;
+  if (canSaveAs && !handle) return; // changed their mind
+  await inTurn(async () => {
+    const { source } = target.value!, name = handle?.name ?? suggested;
+    const inside = handle && source.kind === 'folder' ? await source.handle.resolve(handle) : null;
+    const path = inside && `${source.mount}/${inside.join('/')}`;
+    if (path && path !== id && layerNames.value.has(path)) return say(`${name} is part of this scene. Choose another file, or it would be lost.`, undefined, 'warning');
+    const data = await usd.exportLayer(id, path ?? name);
+    if (handle) await writeTo(handle, data);
+    else hand(new Blob([data]), name);
+    if (path === id) {
+      await usd.markSaved(id, data, (await handle!.getFile()).lastModified);
+      layers.value = await usd.layers();
+      return say(`Saved ${old}.`);
+    }
+    say(`Saved a copy of ${old} as ${name}.`, path && slot
+      ? { label: `Use it instead of ${old}`, run: () => void edit({ kind: 'swapSublayer', layer: slot.parent, index: slot.index, path }) } : undefined);
   });
 }
 

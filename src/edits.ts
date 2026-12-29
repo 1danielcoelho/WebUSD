@@ -97,7 +97,7 @@ function refuse(e: Edit, why: string) {
 }
 /** Edits from places that show by themselves what is wrong. */
 const SHOWS_ERRORS = new Set<Edit['kind']>(['bind', 'value', 'metadata', 'addProperty', 'addReference', 'targets', 'text',
-  'addPrim', 'schema', 'addVariant', 'newSublayer', 'addSublayer', 'sublayerTimes']);
+  'addPrim', 'send', 'fix', 'schema', 'addVariant', 'newSublayer', 'addSublayer', 'sublayerTimes']);
 
 /** "a", "a and b" or "a, b and c". */
 const listOf = (all: string[]) => all.length < 2 ? all.join() : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`;
@@ -117,9 +117,10 @@ function finish(e: Edit, result: EditResult) {
   const where = ('layer' in e && e.layer) || layers.value!.target;
   const places = listOf((result.layers ?? [where]).map(nameOf));
   log('info', `${layers.value!.undo}${to}${/^Remove/.test(layers.value!.undo) ? '' : `, in ${places}`}`,
-    { from: 'Edit', prim: result.prim ?? ('prim' in e && !e.layer && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
+    { from: 'Edit', prim: result.prim ?? ('prim' in e && !('layer' in e && e.layer) && e.prim !== '/' && e.kind !== 'delete' ? e.prim : undefined) });
+  if (e.kind === 'send') toast.value = { text: `${layers.value!.undo.replace(/^Move/, 'Moved').replace(/^Copy/, 'Copied')}.`, action: { label: 'Undo', run: undo } };
   // More than what the user would expect.
-  if ('prim' in e && result.layers?.some((l) => l !== layers.value!.target))
+  else if ('prim' in e && result.layers?.some((l) => l !== layers.value!.target))
     toast.value = { text: `${e.kind === 'rename' ? 'Renamed' : e.kind === 'delete' ? 'Deleted' : 'Moved'} in ${places}.`, action: { label: 'Undo', run: undo } };
   if (e.kind === 'newSublayer') toast.value = { text: `Edits go to ${nameOf(e.path)} from now on. It gets a file when you save.` };
   explain(e, result);
@@ -135,13 +136,15 @@ function explain(e: Edit, { winner, hiddenSamples, hiddenIn, layers: changed }: 
     await edit(e);
   };
   const shown = layer.value;
-  if (winner) say(
+  if (winner && e.kind === 'send') say(
+    `${nameOf(winner)} is stronger than ${nameOf(e.to.layer)} and says something about this as well, which shows now.`, { label: 'Undo', run: undo }, 'warning');
+  else if (winner) say(
     `${nameOf(target)} has the new value now, but ${nameOf(winner)} is stronger and sets it too. The scene looks the same.`,
     isEditable(winner) ? { label: `Change it in ${nameOf(winner)} instead`, run: redirect(winner) } : undefined, 'warning');
   else if (hiddenSamples && hiddenIn) say(
     `This value in ${nameOf(target)} replaces the animation from ${nameOf(hiddenIn)} (${hiddenSamples} keys).`,
     isEditable(hiddenIn) ? { label: 'Set a key there instead', run: redirect(hiddenIn) } : undefined, 'warning');
-  else if (shown && shown !== target && !changed && !('layer' in e && e.layer)) toast.value = {
+  else if (shown && shown !== target && !changed && e.kind !== 'fix' && !('layer' in e && e.layer)) toast.value = {
     text: `Changed in ${nameOf(target)}. You are looking at ${nameOf(shown)}, which stays the same.`,
     action: { label: `Show ${nameOf(target)}`, run: () => void focusLayer(target) },
   };

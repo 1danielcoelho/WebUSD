@@ -1,7 +1,9 @@
 #include "place.h"
+#include "extract.h"
 #include "history.h"
 #include "sublayers.h"
 
+#include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/usd/sdf/assetPath.h"
 #include "pxr/usd/sdf/attributeSpec.h"
@@ -345,10 +347,17 @@ std::string timeSamples(const std::string& id, const std::string& primPath, cons
 
 // ---------------------------------------------------------------- saving
 
-std::string exportLayer(const std::string& id) {
-    const SdfLayerHandle layer = SdfLayer::Find(id);
-    if (!layer || isLocked(layer)) return "";
-    const std::string ext = TfStringGetSuffix(id);
+std::string exportLayer(const std::string& id, const std::string& as) {
+    SdfLayerHandle layer = SdfLayer::Find(id);
+    if (!layer || (as.empty() && isLocked(layer))) return "";
+    const std::string ext = TfStringGetSuffix(as.empty() ? id : as);
+    SdfLayerRefPtr moved;
+    if (!as.empty() && as[0] == '/' && !layer->IsAnonymous() && TfGetPathName(as) != TfGetPathName(id)) {
+        moved = SdfLayer::CreateAnonymous("moved.usda");
+        moved->TransferContent(layer);
+        UsdUtilsModifyAssetPaths(moved, [&](const std::string& p) { return pathBetween(as, anchored(layer, p)); }, true);
+        layer = moved;
+    }
     const std::string file = "/tmp/webusd-export." + ext;
     SdfLayer::FileFormatArguments args;
     // A .usd file can be text or binary. Without this it would become binary.

@@ -1,100 +1,21 @@
 #include "copy.h"
+#include "extract.h"
 #include "history.h"
 #include "place.h"
 #include "text.h"
 
-#include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
-#include "pxr/usd/ar/resolver.h"
 #include "pxr/usd/pcp/layerStack.h"
 #include "pxr/usd/pcp/node.h"
 #include "pxr/usd/pcp/primIndex.h"
 #include "pxr/usd/sdf/copyUtils.h"
-#include "pxr/usd/sdf/layerUtils.h"
-#include "pxr/usd/sdf/listOp.h"
-#include "pxr/usd/sdf/payload.h"
 #include "pxr/usd/sdf/primSpec.h"
-#include "pxr/usd/sdf/reference.h"
 #include "pxr/usd/usd/editContext.h"
-#include "pxr/usd/usd/flattenUtils.h"
 #include "pxr/usd/usdUtils/dependencies.h"
 
 namespace {
 
 SdfLayerRefPtr gCopy;
-/// The prim that holds the copies, with a name that no path in a scene starts with.
-SdfPath holder() { return SdfPath("/__copy"); }
-
-SdfLayerRefPtr emptyLayer() {
-    const SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("copy.usda");
-    SdfCreatePrimInLayer(layer, holder());
-    return layer;
-}
-
-/// An asset path the way it leads to the same file from anywhere.
-std::string anchored(const SdfLayerHandle& layer, const std::string& path) {
-    if (path.empty() || path[0] == '`') return path;
-    const std::string id = SdfComputeAssetPathRelativeToLayer(layer, path);
-    if (id.empty() || id[0] == '/' || id.find('[') != std::string::npos || id.find(':') != std::string::npos) return id;
-    // USD did not find "a/b.png" next to the layer. But it only knows about USD files, not
-    // about textures, which the page looks for right there.
-    static const std::set<std::string> usd = {"usd", "usda", "usdc", "usdz"};
-    if (usd.count(TfStringToLower(TfGetExtension(id))) || layer->GetRealPath().empty()) return id;
-    return TfNormPath(TfGetPathName(layer->GetRealPath()) + id);
-}
-
-template <class List>
-void modify(const SdfLayerHandle& layer, const SdfPath& path, const TfToken& field, const typename List::ModifyCallback& f) {
-    VtValue v = layer->GetField(path, field);
-    if (!v.IsHolding<List>()) return;
-    List list = v.UncheckedGet<List>();
-    if (list.ModifyOperations(f)) layer->SetField(path, field, list);
-}
-
-/// What one layer says about a prim, on its own.
-/// @param toStage finds out where paths lead that go out of the prim.
-/// @param source the file that a reference without a file is about, or "" to leave it alone.
-SdfLayerRefPtr extract(const SdfLayerHandle& from, const SdfPath& path, const SdfPath& to,
-                       const std::function<SdfPath(const SdfPath&)>& toStage, const std::string& source) {
-    const SdfLayerRefPtr out = emptyLayer();
-    if (!SdfCopySpec(from, path, out, to)) return nullptr;
-    UsdUtilsModifyAssetPaths(out, [&](const std::string& p) { return anchored(from, p); }, true);
-    std::vector<SdfPath> all;
-    out->Traverse(to, [&](const SdfPath& p) { all.push_back(p); });
-    // USD has already changed the paths that stay inside of the prim.
-    auto map = [&](const SdfPath& p) -> std::optional<SdfPath> {
-        if (p.HasPrefix(to)) return p;
-        const SdfPath there = toStage(p);
-        return there.IsEmpty() ? std::nullopt : std::optional(there);
-    };
-    auto refer = [&](auto arc) {
-        if (arc.GetAssetPath().empty() && !source.empty() && !arc.GetPrimPath().HasPrefix(to)) arc.SetAssetPath(source);
-        return std::optional(arc);
-    };
-    for (const SdfPath& p : all) {
-        for (const TfToken& f : {SdfFieldKeys->TargetPaths, SdfFieldKeys->ConnectionPaths,
-                                 SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes})
-            modify<SdfPathListOp>(out, p, f, map);
-        modify<SdfReferenceListOp>(out, p, SdfFieldKeys->References, refer);
-        modify<SdfPayloadListOp>(out, p, SdfFieldKeys->Payload, refer);
-    }
-    return out;
-}
-
-using Part = std::pair<SdfLayerRefPtr, SdfLayerOffset>;
-/// Makes one layer out of several, of which the first is the strongest.
-SdfLayerRefPtr merge(const std::vector<Part>& parts) {
-    if (parts.size() == 1 && parts[0].second.IsIdentity()) return parts[0].first;
-    const SdfLayerRefPtr root = SdfLayer::CreateAnonymous("copy.usda");
-    for (size_t i = 0; i < parts.size(); ++i) {
-        root->InsertSubLayerPath(parts[i].first->GetIdentifier(), (int)i);
-        root->SetSubLayerOffset(parts[i].second, (int)i);
-    }
-    // Only for its layers. Nothing in there needs to be composed.
-    const UsdStageRefPtr stage = UsdStage::OpenMasked(root, UsdStagePopulationMask(), UsdStage::LoadNone);
-    return UsdFlattenLayerStack(stage->GetPseudoRoot().GetPrimIndex().GetRootNode().GetLayerStack(),
-        [](const SdfLayerHandle&, const std::string& path) { return path; });
-}
 
 /// Whether a node is there because of a prim above, and so has to come along.
 bool comesFromAbove(PcpNodeRef node) {

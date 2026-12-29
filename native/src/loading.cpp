@@ -115,6 +115,17 @@ size_t unloadPrim(const std::string& path) {
     return below.size();
 }
 
+std::string payloadsBelow(const std::string& path) {
+    bool loaded = false, unloaded = false;
+    if (const UsdPrim prim = gStage->GetPrimAtPath(SdfPath(path)))
+        for (const UsdPrim& p : UsdPrimRange(prim, UsdPrimAllPrimsPredicate)) {
+            if (!p.IsActive() || !p.HasAuthoredPayloads()) continue;
+            (p.IsLoaded() ? loaded : unloaded) = true;
+            if (loaded && unloaded) break;
+        }
+    return Json().beginObj().kv("loaded", loaded).kv("unloaded", unloaded).endObj().out;
+}
+
 std::string unloadedBoxes(double t, int limit) {
     const UsdTimeCode time = toTime(t);
     UsdGeomXformCache xforms(time);

@@ -18,7 +18,10 @@ add_executable(webusd
     src/text.cpp
     src/place.cpp
     src/sublayers.cpp
+    src/extract.cpp
     src/copy.cpp
+    src/send.cpp
+    src/check.cpp
     src/schemas.cpp
     src/stats.cpp
     src/transform.cpp
@@ -37,7 +40,8 @@ target_compile_options(webusd PRIVATE -O2 -Wno-deprecated-declarations)
 # static initializers, which the linker would otherwise drop as unused.
 set(LIBS arch tf gf js trace work plug vt ts ar kind sdf sdr pcp usd usdGeom usdVol
     usdMedia usdShade usdShaders usdLux usdHydra usdLod usdPhysics usdProc usdProfiles
-    usdRender usdRi usdSemantics usdSkel usdUI usdUtils)
+    usdRender usdRi usdSemantics usdSkel usdUI usdUtils usdValidation usdGeomValidators usdLuxValidators
+    usdMediaValidators usdPhysicsValidators usdShadeValidators usdSkelValidators usdUtilsValidators)
 foreach(lib ${LIBS})
     # Each library asks to embed its own resources, one flag per file. That
     # overflows the Windows command line, so the folder is embedded once below.

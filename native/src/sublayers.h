@@ -15,6 +15,8 @@ std::string addSublayer(const std::string& parent, int index, const std::string&
 std::string newSublayer(const std::string& parent, int index, const std::string& path);
 /// Takes a layer out of the list. Its file stays.
 std::string removeSublayer(const std::string& parent, int index);
+/// Puts another layer in the place of a sublayer, with the same shift of its times.
+std::string swapSublayer(const std::string& parent, int index, const std::string& path);
 /// Moves a sublayer to a place in the same list or in that of another layer.
 std::string moveSublayer(const std::string& from, int index, const std::string& to, int at);
 /// Shifts and stretches the times of a sublayer.

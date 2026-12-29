@@ -26,6 +26,10 @@ size_t unloadPrim(const std::string& path);
 /// many payloads that are.
 size_t stopLoading();
 
+/// Whether a prim, or one below it, has a payload that is loaded, and one that is not, as
+/// JSON: {"loaded", "unloaded"}.
+std::string payloadsBelow(const std::string& path);
+
 /// Boxes of the prims whose payload is not loaded, if they say how large they
 /// are: path, matrix, min and max. At most `limit` of them.
 std::string unloadedBoxes(double time, int limit);

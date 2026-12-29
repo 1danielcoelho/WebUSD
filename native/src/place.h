@@ -48,6 +48,7 @@ std::string whyNoChildren(const Place& at, const std::string& layerId, const std
 std::string freeName(const Place& at, const std::string& name);
 /// `path` relative to the file of a layer, the way that USD resolves it from there.
 std::string relativeTo(const SdfLayerHandle& layer, const std::string& path);
+std::string pathBetween(const std::string& file, const std::string& path);
 
 /// While this exists, edits do not go into the variant that setVariantTarget() chose.
 struct OutsideOfVariant {

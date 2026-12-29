@@ -127,6 +127,22 @@ std::string removeSublayer(const std::string& parent, int index) {
     return finish(step);
 }
 
+std::string swapSublayer(const std::string& parent, int index, const std::string& path) {
+    const List list(parent);
+    if (!list.why.empty()) return fail(list.why);
+    if (!list.has(index)) return fail("The layer has no such sublayer.");
+    if (contains(SdfLayer::Find(path), parent)) return fail("A layer cannot be a sublayer of itself.");
+    if (list.hasLayer(path)) return fail(TfGetBaseName(path) + " already is a sublayer of " + list.name() + ".");
+    Transaction step("Use " + TfGetBaseName(path) + " instead of " + TfGetBaseName(list.idAt(index)));
+    const SdfLayerOffset offset = list.layer->GetSubLayerOffset(index);
+    {
+        SdfChangeBlock block;
+        list.layer->RemoveSubLayerPath(index);
+        list.insert(path, index, offset);
+    }
+    return finish(step);
+}
+
 std::string moveSublayer(const std::string& from, int index, const std::string& to, int at) {
     const List a(from), b(to);
     if (!a.why.empty() || !b.why.empty()) return fail(a.why.empty() ? b.why : a.why);

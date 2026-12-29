@@ -82,8 +82,8 @@ main { position: relative; display: flex; flex-direction: column; min-width: 0; 
 .context { position: fixed; z-index: 40; }
 .menu-panel > button, .check { display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 6px 9px; border-radius: 5px; cursor: pointer; }
-.menu-panel > button:not(:disabled):hover, .check:hover { background: var(--hover); }
-.menu-panel > button:disabled { color: var(--dim); opacity: .6; cursor: default; }
+.menu-panel > button:not(:disabled, [aria-disabled=true]):hover, .check:not(.off):hover { background: var(--hover); }
+.menu-panel > button:is(:disabled, [aria-disabled=true]), .check.off { color: var(--dim); opacity: .6; cursor: default; }
 .menu-panel > button, .check { white-space: nowrap; }
 .menu-panel kbd { margin-left: auto; padding-left: 18px; font: inherit; color: var(--dim); }
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--accent); margin: 0; }
@@ -309,12 +309,30 @@ fieldset:disabled { opacity: .5; }
 .share { flex: 0 0 110px; height: 6px; display: flex; }
 .share + span { min-width: 6ch; }
 .share i { border-radius: 3px; background: #ffc24d8c; }
+.check-line { margin: 0 0 8px; }
+.check-progress { height: 4px; border-radius: 2px; overflow: hidden; background: var(--raised); }
+.check-progress i { display: block; height: 100%; background: var(--accent); }
+.findings { height: min(60vh, 580px); margin-top: 12px; overflow: auto; padding-right: 8px; }
+.findings section { padding: 10px 0 12px; border-bottom: 1px solid var(--line); }
+.findings h3 { display: flex; align-items: center; gap: 8px; min-height: 26px; margin: 0; color: var(--text); font-size: 13px; text-transform: none; letter-spacing: 0; }
+.findings p { margin: 2px 0 6px; color: var(--dim); overflow-wrap: anywhere; }
+.findings .top-list button > span { color: inherit; flex: 1; min-width: 0; text-align: left; }
+.findings .top-list small { display: block; font-family: var(--sans, system-ui, sans-serif); overflow-wrap: anywhere; }
+/* Cut off at the start, as the end tells them apart. */
+.keep-end { direction: rtl; }
+.findings .link { padding: 4px 6px; }
+.level { flex: none; padding: 1px 7px; border-radius: 9px; font-size: 11px; font-weight: 600; background: #ffffff1c; }
+.level.error { color: #1d1210; background: var(--bad); }
+.level.warning { color: #221a06; background: var(--accent); }
+.send-list { height: 230px; margin: 12px 0 8px; padding: 4px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.send-list .check small { margin-left: auto; flex: none; }
 .top-list button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 3px 6px; border-radius: 4px; font: 12px/1.45 var(--mono); }
 .top-list button > :last-child { flex: none; color: var(--dim); }
 .top-list button:hover { background: var(--raised); }
 .dialog p.error { min-height: 1.4em; margin: 8px 0 0; }
 .dialog .check { padding: 0; }
 .dialog .check:hover { background: none; }
+.dialog .check:has(:disabled) { opacity: .6; cursor: default; }
 .choices.files { height: 220px; overflow: auto; margin: 6px 0; }
 .choices button[aria-pressed="true"], .choices button[aria-pressed="true"] small { background: var(--accent); color: #221a06; }
 .tool-row { display: flex; gap: 8px; }

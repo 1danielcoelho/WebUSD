@@ -47,11 +47,13 @@ export const applying = signal<{ on: Place; name: string } | null>(null);
 export const addingVariant = signal<{ on: Place; name: string; sets: string[] } | null>(null);
 /** Set while the user adds a layer below another one, or shifts the times of one. */
 export const layering = signal<{ parent: string; index: number; times?: { name: string; offset: number; scale: number } } | null>(null);
+/** Set while the user sends opinions about a composed prim to another layer: which ones, and from where, if that is known. */
+export const sending = signal<{ prim: string; items?: string[]; from?: { layer: string; path: string } } | null>(null);
 /** Set while the user picks what a prim should reference. */
 export const referring = signal<{ on: Place; name: string } | null>(null);
 
 const nameOf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('}')) + 1);
-const isVariant = (path: string) => path.endsWith('}');
+export const isVariant = (path: string) => path.endsWith('}');
 
 /** What renaming or deleting the selected row is about, if that is possible. */
 export function selectedPrim(): { row: string; rename: Place; remove: Place } | null {

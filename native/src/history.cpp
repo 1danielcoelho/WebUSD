@@ -218,6 +218,15 @@ void Transaction::settle() {
         gCurrent.layers.erase(SdfLayerRefPtr(l));
         if (l) gCurrent.layers.insert(SdfLayerRefPtr(l));
     }
+    // USD reads the definitions of its schemas once it needs them, which can be right now.
+    if (!scratch.empty() && gStage) {
+        const auto used = gStage->GetUsedLayers();
+        for (const SdfLayerHandle& l : scratch) {
+            if (!l || !l->GetDisplayName().empty() || std::find(used.begin(), used.end(), l) != used.end()) continue;
+            std::erase_if(gCurrent.inverses, [&](const Inverse& i) { return i.layer == l; });
+            gCurrent.layers.erase(SdfLayerRefPtr(l));
+        }
+    }
     if (!scratch.empty()) std::erase_if(gCurrent.inverses, [](const Inverse& i) { return !i.layer; });
 }
 

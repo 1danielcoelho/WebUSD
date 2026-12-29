@@ -68,7 +68,7 @@ test('does the same to binary layers', () => {
   assert.equal(usd.layerText(file), next);
   assert.equal(attr('/S', 'radius').value, '9');
   // It stays the binary file that it is.
-  assert.equal(new TextDecoder().decode(usd.FS.readFile(usd.exportLayer(file)).subarray(0, 8)), 'PXR-USDC');
+  assert.equal(new TextDecoder().decode(usd.FS.readFile(usd.exportLayer(file, '')).subarray(0, 8)), 'PXR-USDC');
   usd.undo();
   assert.equal(usd.layerText(file), before);
 });

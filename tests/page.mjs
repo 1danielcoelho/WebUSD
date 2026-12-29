@@ -278,10 +278,8 @@ check('nothing blank between layers', async (t) => {
 check('search', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
   await t.ready();
-  const lit = () => t.text('.row:not(.other) .row-name');
   await t.page.type('.search input', 'mesh skin');
-  await t.until(() => document.querySelector('.row.other'));
-  assert.deepEqual(await lit(), ['Skin']);
+  await t.until(() => [...document.querySelectorAll('.row:not(.other) .row-name')].map((r) => r.textContent).join() === 'Skin');
   assert.ok((await t.text('.row-name')).includes('Floor'));
   await t.page.keyboard.press('Enter');
   await t.about('Selected prim', 'Skin');
@@ -290,8 +288,7 @@ check('search', async (t) => {
   await t.until(() => !document.querySelector('.row.other'));
   await t.until(() => document.querySelector('.row.selected .row-name')?.textContent === 'Skin');
   await t.page.type('.search input', 'pay');
-  await t.until(() => document.querySelector('.row.other'));
-  assert.deepEqual(await lit(), ['Tentacle']);
+  await t.until(() => [...document.querySelectorAll('.row:not(.other) .row-name')].map((r) => r.textContent).join() === 'Tentacle');
   // The same words in one layer.
   await t.page.$eval('.search input', (i) => { i.value = 'over'; i.dispatchEvent(new Event('input', { bubbles: true })); });
   await t.layer('scene.usda');
@@ -426,7 +423,7 @@ check('edit one layer and its metadata', async (t) => {
   await t.row('/World/Floor');
   await t.about('Selected prim, in layout.usda', 'Floor');
   await (await t.page.$('.row.selected')).click({ button: 'right' });
-  await t.click('Remove from layout.usda', '.context');
+  await t.click('Delete', '.context');
   await t.until(() => !document.querySelector('.row[title="/World/Floor"]'));
   await t.press('z');
   await t.until(() => document.querySelector('.row[title="/World/Floor"]'));
@@ -1096,7 +1093,7 @@ check('saving a binary file to disk that is still being read', async (t) => {
     assert.ok(JSON.parse(usd.addPrim('', '/', name, 'Points')).ok);
     assert.ok(JSON.parse(usd.setValue('', `/${name}`, 'points', `[${all}]`, NaN, 0)).ok);
   }
-  const data = Buffer.from(usd.FS.readFile(usd.exportLayer(file)));
+  const data = Buffer.from(usd.FS.readFile(usd.exportLayer(file, '')));
   await t.page.goto(URL_);
   await t.page.evaluate(async (bytes) => {
     const top = await navigator.storage.getDirectory();
@@ -1448,8 +1445,8 @@ check('menus of layers and properties', async (t) => {
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
   await t.menu('.prop .name[data-name^="primvars:displayColor"]');
-  assert.deepEqual(await t.text('.context button'), ['Show details', 'Copy name', 'Copy path', 'Add a key at 1', 'Copy value',
-    'Show scene.usda, which sets it', 'Add metadata…', 'Remove from scene.usda']);
+  assert.deepEqual(await t.text('.context button'), ['Show details', 'Show the layer that sets it', 'Copy name', 'Copy path', 'Copy value',
+    'Add metadata…', 'Send opinion to layer…', 'Remove']);
   // A weaker layer has a value for it as well.
   await t.click('Remove', '.context');
   await t.until(() => /^Remove primvars:displayColor from scene/.test(document.querySelector('.last')?.textContent));
@@ -1565,7 +1562,8 @@ check('copying, cutting and pasting prims', async (t) => {
   await t.ready();
   // Into something that is made to hold others.
   await t.menu('.row[title="/World/Lights"]');
-  await t.click('Paste into Lights', '.context');
+  assert.match(await t.page.$$eval('.context button', (all) => all.find((b) => b.textContent.startsWith('Paste')).title), /into Lights/);
+  await t.click('Paste', '.context');
   await t.about('Selected prim', 'CrateB3');
   await t.page.waitForSelector('.row[title="/World/Lights/CrateB3"][aria-selected=true]');
   await t.ready();
@@ -1636,7 +1634,7 @@ check('adding, moving and removing layers, up to the disk', async (t) => {
     await t.page.waitForSelector('.context');
     await t.click(command, '.context');
   };
-  await menu('layout.usda', 'Remove from scene.usda');
+  await menu('layout.usda', 'Remove');
   await t.until(() => ![...document.querySelectorAll('.rail .tab-name')].some((x) => x.textContent === 'layout.usda'));
   await t.ready();
   await menu('scene.usda', 'Add sublayer');
@@ -1715,10 +1713,6 @@ check('schemas and variants', async (t) => {
   await t.ready();
   await t.page.select('[aria-label="Variant size"]', 'big');
   await t.page.waitForSelector('.prop .name[data-name="weight"]');
-  // A key with the value that there is.
-  await t.menu('.prop .name[data-name="weight"]');
-  await t.click('Add a key at 1', '.context');
-  await t.until(() => /1 keys?/.test(document.querySelector('.prop:has([data-name="weight"]) .tag')?.textContent));
 });
 check('purposes and render contexts of materials', async (t) => {
   await t.page.goto(URL_ + '?url=sample/scene.usda');
@@ -1806,7 +1800,7 @@ check('sections stay closed', async (t) => {
   const open = () => t.page.$$eval('.inspector .section', (all) => all.filter((s) => s.open).map((s) => s.querySelector('summary').firstChild.nextSibling.textContent));
   await t.row('/World/Ball');
   await t.about('Selected prim', 'Ball');
-  assert.deepEqual(await open(), ['Properties', 'References', 'Variants', 'Metadata', 'Composed from']);
+  assert.deepEqual(await open(), ['Variants', 'Properties', 'References', 'Metadata', 'Composed from']);
   await t.click('References', '.inspector', 'summary');
   await t.page.reload();
   await t.ready();
@@ -1889,6 +1883,150 @@ check('flying, and framing with Ctrl+A', async (t) => {
   assert.deepEqual(await t.page.evaluate(() => window.locked), [true, false]);
   // A click there still is one.
   await t.menu('.row[title="/World/Ball"]');
+});
+check('menus that stay the same', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  const entries = () => t.page.$$eval('.context button', (all) => all.map((b) => ({ text: b.textContent, off: b.getAttribute('aria-disabled') === 'true', why: b.title })));
+  const names = (all) => all.map((e) => e.text).slice(1).filter((x) => !/activate/i.test(x));
+  const seen = [];
+  for (const at of ['.row[title="/World"]', '.row[title="/World/Ball"]', '.row[title="/World/Tentacle"]']) {
+    await t.menu(at);
+    seen.push(await entries());
+    await t.page.keyboard.press('Escape');
+  }
+  await t.below('.tree');
+  const box = await (await t.page.$('.tree')).boundingBox();
+  await t.page.mouse.click(box.x + box.width / 2, box.y + box.height - 12, { button: 'right' });
+  await t.page.waitForSelector('.context');
+  seen.push(await entries());
+  for (const all of seen) {
+    assert.deepEqual(names(all), names(seen[0]));
+    // Whatever cannot be used says why.
+    assert.deepEqual(all.filter((e) => e.off && !e.why), []);
+  }
+  const off = (all) => all.filter((e) => e.off).map((e) => e.text);
+  assert.ok(off(seen[1]).includes('Load payloads') && !off(seen[2]).includes('Unload payloads'));
+  assert.ok(off(seen[3]).includes('Copy path'));
+  // Clicking such an entry does nothing at all.
+  await t.click('Copy path', '.context');
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(await t.page.$('.context'));
+});
+check('sending opinions to another layer', async (t) => {
+  await t.page.goto(URL_ + '?url=sample/scene.usda');
+  await t.ready();
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  await t.menu('.prop .name[data-name="radius"]');
+  await t.click('Send opinion', '.context');
+  await t.page.waitForSelector('.send-list [aria-label="radius"]');
+  const picked = () => t.page.$$eval('.send-list input[aria-label]', (all) => all.filter((i) => i.checked).map((i) => i.ariaLabel));
+  assert.deepEqual(await picked(), ['radius']);
+  assert.match(await t.page.$eval('.dialog [aria-label=From]', (s) => s.selectedOptions[0].textContent), /animation\.usda/);
+  // More than one at once.
+  await t.page.click('.send-list [aria-label="xformOpOrder"]');
+  await t.page.click('.send-list [aria-label="xformOp:translate"]');
+  await t.page.select('.dialog [aria-label=To]', await t.page.$eval('.dialog [aria-label=To]', (s) => [...s.options].find((o) => o.textContent === 'layout.usda').value));
+  await t.click('Move', '.dialog');
+  await t.until(() => !document.querySelector('.dialog'));
+  await t.ready();
+  await t.until(() => /layout\.usda/.test(document.querySelector('.prop:has([data-name="radius"])').innerHTML));
+  assert.equal(await t.value('radius'), '0.3');
+  await t.press('z');
+  await t.ready();
+  await t.until(() => /animation\.usda/.test(document.querySelector('.prop:has([data-name="radius"])').innerHTML));
+});
+check('looking for mistakes in a file on disk', async (t) => {
+  await t.page.goto(URL_);
+  await t.page.evaluate(async () => {
+    const file = await (await navigator.storage.getDirectory()).getFileHandle('faulty.usda', { create: true });
+    const w = await file.createWritable();
+    await w.write(`#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+def Xform "World"
+{
+    def Material "Red" {}
+    def Mesh "Bound"
+    {
+        rel material:binding = </World/Red>
+    }
+    def Sphere "Outer"
+    {
+        def Sphere "Inner" {}
+    }
+    def Shader "Image"
+    {
+        uniform token info:id = "UsdUVTexture"
+        asset inputs:file = @./gone.png@
+    }
+}
+`);
+    await w.close();
+    window.showOpenFilePicker = async () => [file];
+  });
+  await t.click('File', '.menus');
+  await t.click('Open file', '.menus');
+  await t.about('Composed scene', 'faulty.usda');
+  await t.ready();
+  await t.click('View', '.menus');
+  await t.click('Check the stage', '.menus');
+  const found = () => t.page.$$eval('.findings h3', (all) => all.map((h) => h.childNodes[1].textContent).sort());
+  await t.page.waitForSelector('.findings h3');
+  assert.deepEqual(await found(), ['Bound to a material without MaterialBindingAPI', 'Files that are not there', 'Invalid nested gprims', 'No defaultPrim']);
+  for (let left = 3; left >= 2; --left) {
+    await t.click('Fix', '.findings');
+    await t.until((left) => document.querySelectorAll('.findings h3').length === left, left);
+  }
+  assert.deepEqual(await found(), ['Files that are not there', 'Invalid nested gprims']);
+  await t.click('/World/Outer/Inner', '.findings');
+  await t.about('Selected prim', 'Inner');
+  await t.press('z');
+  await t.press('z');
+  await t.until(() => !document.querySelector('.save'));
+});
+check('saving one layer to disk, and a copy of it', async (t) => {
+  await t.page.goto(URL_);
+  await t.folders();
+  await t.page.evaluate(() => {
+    window.showSaveFilePicker = async () => (await (await window.showDirectoryPicker()).getDirectoryHandle('layers')).getFileHandle('motion.usda', { create: true });
+  });
+  await t.click('Open folder');
+  await t.ready();
+  const menu = async (name, command) => {
+    await (await t.page.evaluateHandle((name) => [...document.querySelectorAll('.rail .tab')].find((x) => x.querySelector('.tab-name')?.textContent.trim() === name), name)).click({ button: 'right' });
+    await t.page.waitForSelector('.context');
+    await t.click(command, '.context');
+  };
+  await t.row('/World/Ball');
+  await t.about('Selected prim', 'Ball');
+  await t.type('radius', '0.7');
+  await t.page.waitForSelector('.save');
+  await t.ready();
+  await menu('layout.usda', 'Send edits here');
+  await t.ready();
+  await t.row('/World/CrateA');
+  await t.about('Selected prim', 'CrateA');
+  await t.page.keyboard.press('h');
+  await t.until(() => /2 layers/.test(document.querySelector('.save')?.textContent));
+  await t.ready();
+  await menu('layout.usda', 'Save');
+  await t.page.waitForSelector('.save-list li');
+  assert.equal((await t.text('.save-list li')).length, 1);
+  await t.click('Overwrite', '.dialog');
+  await t.until(() => /1 layer/.test(document.querySelector('.save')?.textContent));
+  assert.match(await t.file('layers', 'layout.usda'), /visibility = "invisible"/);
+  await menu('animation.usda', 'Save as');
+  await t.until(() => /Saved a copy of animation\.usda as motion\.usda/.test(document.querySelector('.toast')?.textContent));
+  assert.match(await t.file('layers', 'motion.usda'), /radius = 0\.3/);
+  await t.click('Use it instead', '.toast');
+  await t.until(() => [...document.querySelectorAll('.rail .tab-name')].some((x) => x.textContent === 'motion.usda'));
+  assert.ok(!(await t.text('.rail .tab-name')).includes('animation.usda'));
+  await t.press('z');
+  await t.until(() => [...document.querySelectorAll('.rail .tab-name')].some((x) => x.textContent === 'animation.usda'));
 });
 // Firefox lets pages that are not in front wait, so it gets a few windows. Chrome gets many pages, but not so many that all are slow.
 if (firefox) {

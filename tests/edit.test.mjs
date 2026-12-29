@@ -226,7 +226,7 @@ test('saves in the format that the file has', () => {
     reopen(source);
     assert.ok(set('', '/S', 'radius', '2').ok);
     assert.deepEqual(state().unsaved, [file]);
-    const saved = usd.FS.readFile(usd.exportLayer(file));
+    const saved = usd.FS.readFile(usd.exportLayer(file, ''));
     assert.equal(new TextDecoder().decode(saved.subarray(0, magic.length)), magic);
 
     // Saving is not an edit, but undoing past it is one.
@@ -254,7 +254,7 @@ test('leaves packages alone', () => {
   assert.equal(attr('/S', 'radius').value, '2');
   assert.deepEqual(state().unsaved, []);
   assert.match(set(root.id, '/S', 'radius', '3').error, /cannot be edited/);
-  assert.equal(usd.exportLayer(root.id), '');
+  assert.equal(usd.exportLayer(root.id, ''), '');
 });
 
 test('sends edits through a reference into its layer', () => {
