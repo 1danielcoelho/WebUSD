@@ -889,6 +889,7 @@ check('adding, renaming and deleting prims', async (t) => {
   await t.page.click('[aria-label="Add a prim"]');
   await t.page.waitForSelector('.dialog');
   await t.click('Sphere light', '.dialog');
+  await t.until(() => !document.querySelector('.dialog .primary').disabled);
   await t.click('Add', '.dialog .buttons');
   await t.about('Selected prim', 'SphereLight');
   await t.ready();

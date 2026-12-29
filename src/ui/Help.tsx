@@ -20,6 +20,7 @@ function About() {
       <dl class="fields">
         <div><dt>OpenUSD</dt><dd>{version.value}, compiled to WebAssembly</dd></div>
         <div><dt>3D view</dt><dd>three.js, an approximation of usdview</dd></div>
+        <div><dt>Blog post</dt><dd><a href="https://1danielcoelho.github.io/webusd/" target="_blank">What this is, and how it was made</a></dd></div>
         <div><dt>Source</dt><dd><a href="https://github.com/1danielcoelho/WebUSD" target="_blank">GitHub</a></dd></div>
         <div><dt>Licenses</dt><dd>{['OpenUSD', 'oneTBB', 'Python', 'three', 'preact', 'CodeMirror'].map((name) => (
           <a key={name} href={`licenses/${name}.txt`} target="_blank">{name}</a>))}</dd></div>

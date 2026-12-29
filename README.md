@@ -3,6 +3,9 @@
 Open, inspect and edit USD scenes in the browser. Drop a file or a folder
 on the page. There is no server: files are read on your computer and stay there.
 
+**[Open the app](https://1danielcoelho.github.io/WebUSD/)**, or read the
+[blog post](https://1danielcoelho.github.io/webusd/) about it.
+
 It runs [OpenUSD](https://github.com/PixarAnimationStudios/OpenUSD) itself,
 compiled to WebAssembly, so composition behaves as it does everywhere else. The
 picture is drawn by a small three.js renderer and only approximates usdview.
